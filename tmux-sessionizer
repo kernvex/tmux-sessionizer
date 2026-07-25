@@ -242,7 +242,10 @@ find_dirs() {
             path="$entry"
         fi
 
-        [[ -d "$path" ]] && find "$path" -mindepth 1 -maxdepth "${depth:-${TS_MAX_DEPTH:-1}}" -path '*/.git' -prune -o -type d -print
+        # stderr silenced: macOS TCC denies ~/.Trash and friends, and the error would
+        # render inside the display-popup. The -d guard above means the only errors
+        # reachable here are unreadable subtrees, which the picker cannot act on.
+        [[ -d "$path" ]] && find "$path" -mindepth 1 -maxdepth "${depth:-${TS_MAX_DEPTH:-1}}" -path '*/.git' -prune -o -type d -print 2>/dev/null
     done
 }
 
