@@ -246,7 +246,10 @@ find_dirs() {
         # render inside the display-popup. The -d guard above means the only errors
         # reachable here are unreadable subtrees, which the picker cannot act on.
         [[ -d "$path" ]] && find "$path" -mindepth 1 -maxdepth "${depth:-${TS_MAX_DEPTH:-1}}" -path '*/.git' -prune -o -type d -print 2>/dev/null
-    done
+    # sort -u covers the loop only, never the session list above: overlapping search
+    # paths (~/ at depth 2 and ~/work:2 can both reach the same directory) would
+    # otherwise offer it twice in the picker.
+    done | sort -u
 }
 
 handle_session_cmd() {
