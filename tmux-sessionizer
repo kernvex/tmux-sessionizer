@@ -61,6 +61,7 @@ session_idx=""
 session_cmd=""
 user_selected=""
 split_type=""
+yank_candidate=""
 VERSION="0.1.0"
 
 while [[ "$#" -gt 0 ]]; do
@@ -72,6 +73,10 @@ while [[ "$#" -gt 0 ]]; do
         echo "  -s, --session <name>   session command index."
         echo "  --vsplit               Create vertical split (horizontal layout) for session command"
         echo "  --hsplit               Create horizontal split (vertical layout) for session command"
+        echo "  --yank <candidate>     Copy a candidate's path to the clipboard and exit."
+        echo "                         A candidate is a directory, or a live session as"
+        echo "                         the picker lists it (\"[TMUX] <name>\"), which"
+        echo "                         resolves to that session's directory."
         exit 0
         ;;
     -s | --session)
@@ -95,6 +100,15 @@ while [[ "$#" -gt 0 ]]; do
 
         shift
         ;;
+    --yank)
+        yank_candidate="$2"
+        if [[ -z $yank_candidate ]]; then
+            echo "Yank candidate cannot be empty"
+            exit 1
+        fi
+
+        shift
+        ;;
     --vsplit)
         split_type="vsplit"
         ;;
@@ -112,7 +126,7 @@ while [[ "$#" -gt 0 ]]; do
     shift
 done
 
-log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type log=$TS_LOG log_file=$TS_LOG_FILE"
+log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
 
 # Validate split options are only used with session commands
 if [[ -n "$split_type" && -z "$session_idx" ]]; then
@@ -206,6 +220,105 @@ cleanup_dead_panes() {
 
     mv "$temp_file" "$PANE_CACHE_FILE" 2>/dev/null || touch "$PANE_CACHE_FILE"
 }
+
+# The picker offers two kinds of line and the yank has to turn either into one
+# absolute directory: a walked path stands for itself, while "[TMUX] <name>" is a
+# session name and resolves to that session's directory. The same marker is
+# stripped again further down, where the selection becomes a session to jump to.
+#
+# The lookup is a scan rather than the obvious `display-message -p -t <session>`:
+# -t takes a PANE target, and a bare session name is not one, so that call prints
+# an empty line and exits 0 for a session that is very much alive. Comparing the
+# names here in bash is also immune to a session whose name contains a comma or a
+# brace, which would otherwise be read as tmux format syntax in a -f filter.
+resolve_candidate() {
+    local candidate="$1"
+    local session name path
+
+    if [[ "$candidate" =~ ^\[TMUX\]\ (.+)$ ]]; then
+        session="${BASH_REMATCH[1]}"
+
+        while IFS=$'\t' read -r name path; do
+            if [[ "$name" == "$session" ]]; then
+                printf '%s' "$path"
+                return 0
+            fi
+        done < <(tmux list-sessions -F "#{session_name}"$'\t'"#{session_path}" 2>/dev/null)
+
+        # Fell off the end: no session by that name, which is what a candidate
+        # listed before the session was killed looks like.
+        return 1
+    fi
+
+    printf '%s' "$candidate"
+}
+
+# No trailing newline anywhere below: a path pasted at a prompt must not carry
+# the Return that would run the half-typed command it landed in.
+copy_to_clipboard() {
+    if command -v pbcopy &>/dev/null; then
+        printf '%s' "$1" | pbcopy
+        return $?
+    fi
+
+    # Off macOS, the tmux buffer stands in. -w also forwards the buffer to the
+    # outer terminal over OSC 52, which tmux's default `set-clipboard external`
+    # honours, so the path still reaches a real clipboard across ssh.
+    if command -v tmux &>/dev/null; then
+        printf '%s' "$1" | tmux load-buffer -w - 2>/dev/null
+        return $?
+    fi
+
+    return 1
+}
+
+# fzf runs the yank through execute-silent, which swallows both stdout and
+# stderr, so inside the picker the toast is the only channel that reaches the
+# eye. Run from a plain shell there is no client to toast on, and stderr is that
+# channel -- which is why a failure takes both and neither costs the other.
+yank_failed() {
+    echo "tmux-sessionizer: $1" >&2
+
+    if [[ -n "$TMUX" ]]; then
+        tmux display-message "tmux-sessionizer: $1"
+    fi
+}
+
+# Success stays off stderr: the picker acts on the highlighted line rather than
+# on what you typed, so the toast naming the path is the confirmation, and a
+# scripted `--yank` should print nothing at all.
+yank_succeeded() {
+    log "yanked $1"
+
+    if [[ -n "$TMUX" ]]; then
+        tmux display-message "yanked $1"
+    fi
+}
+
+handle_yank() {
+    local candidate="$1"
+    local path
+
+    if ! path=$(resolve_candidate "$candidate"); then
+        # Nothing is copied: a clipboard silently holding an hour-old path is the
+        # failure that gets pasted into a command without being read.
+        yank_failed "no session named ${candidate#\[TMUX\] }"
+        exit 1
+    fi
+
+    if ! copy_to_clipboard "$path"; then
+        yank_failed "no clipboard: pbcopy is missing and the tmux buffer would not take it"
+        exit 1
+    fi
+
+    yank_succeeded "$path"
+    exit 0
+}
+
+# Before sanity_check: yanking a path needs neither fzf nor a running server.
+if [[ -n "$yank_candidate" ]]; then
+    handle_yank "$yank_candidate"
+fi
 
 sanity_check
 
@@ -324,7 +437,27 @@ if [[ ! -z $session_cmd ]]; then
 elif [[ ! -z $user_selected ]]; then
     selected="$user_selected"
 else
-    selected=$(find_dirs | fzf)
+    # ctrl-y, not y: fzf's main window has no normal mode, so every printable key
+    # goes into the query. A bare `y` would make any directory with a y in its
+    # name unsearchable and would fire mid-query against whatever line happened to
+    # be highlighted. ctrl-y keeps the reflex and costs the search nothing --
+    # copy-mode-vi already binds y to pbcopy, so the mnemonic is the house one.
+    #
+    # The action re-invokes this script, so it needs its own path: $0 is absolute
+    # when tmux's popup expands it, but bare when the caller found it on $PATH,
+    # and `command -v` turns that into something runnable from any directory.
+    # fzf hands the action to `sh -c`, hence %q on the path; {} is quoted by fzf
+    # itself, which is what keeps candidates containing spaces intact.
+    ts_self="${BASH_SOURCE[0]}"
+    [[ "$ts_self" == */* ]] || ts_self="$(command -v -- "$ts_self" 2>/dev/null || printf '%s' "$ts_self")"
+    printf -v yank_bind 'ctrl-y:execute-silent(%q --yank {})+abort' "$ts_self"
+
+    # A footer, not a header: --header sits between the prompt and the first
+    # result, which is exactly where the cursor starts, so it separates you from
+    # the line you are about to act on. The footer is also the tell -- if a
+    # submodule bump ever drops this feature, the missing row says so before a
+    # keypress does.
+    selected=$(find_dirs | fzf --footer 'ctrl-y  yank path' --bind "$yank_bind")
 fi
 
 if [[ -z $selected ]]; then

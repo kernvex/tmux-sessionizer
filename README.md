@@ -11,6 +11,32 @@ tmux-sessionizer [<partial name of session>]
 
 if you execute tmux-sessionizer without any parameters it will FZF set of default directories or ones specified in config file.
 
+## Yanking a path
+
+`ctrl-y` in the picker copies the highlighted candidate's **candidate path** --
+the absolute directory it stands for -- to the clipboard, and closes the picker
+instead of jumping to a session. A directory is its own candidate path; a live
+session listed as `[TMUX] <name>` resolves to the directory that session works
+in, so every line in the picker yields a path.
+
+The key is `ctrl-y` rather than a bare `y` because fzf has no normal mode: a
+printable key would go into the query and make any directory containing that
+letter unsearchable.
+
+The path goes to `pbcopy` where it exists, and otherwise to the tmux buffer
+loaded with `-w`, which forwards it to the terminal over OSC 52. It is written
+without a trailing newline, so pasting it at a prompt does not run the command.
+
+The same thing is available as a command, which is what the key binding calls:
+
+```bash
+tmux-sessionizer --yank "$HOME/projects/thing"
+tmux-sessionizer --yank "[TMUX] thing"
+```
+
+It exits non-zero, and copies nothing, if the named session no longer exists or
+if no clipboard is reachable.
+
 ## Session Commands
 Session commands are for you to write / navigate without using tmux navigation commands.
 They are meant to be used with zsh/vim/tmux remaps.
