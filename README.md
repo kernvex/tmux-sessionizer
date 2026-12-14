@@ -92,7 +92,8 @@ TS_COLOUR_RULES_COMMAND="acme-colours --all"
 The command runs in a shell every time the picker opens, so keep it quick. Its
 rules count only if it exits 0 within two seconds. If it is missing, fails, or
 takes longer than that, whether it is silent or still printing, the picker says
-nothing and uses the static rules alone.
+nothing and uses the static rules alone. With `TS_LOG=file` the log says what went
+wrong.
 
 ## Session Commands
 Session commands are for you to write / navigate without using tmux navigation commands.

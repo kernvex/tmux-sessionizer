@@ -405,13 +405,19 @@ add_colour_rule() {
     esac
 }
 
+# Only ever to a file: with TS_LOG=echo, log prints to stdout, and that is the pipe
+# the list goes down.
+log_colour_rules() {
+    [[ $TS_LOG == "file" ]] && log "colour rules command $1" 2>/dev/null
+}
+
 # The command gets no say until it has exited 0: one that fails halfway has told
 # half a story. Its exit status is sent after its output, on a line of its own,
 # and a NUL closes the whole. One read takes all of it, so its two seconds are a
 # limit on the command and not on the gaps between its lines: one that hangs, or
 # never stops printing, costs a pause instead of the picker. Whatever goes wrong
-# is kept quiet, because this runs inside the popup, under the list someone is
-# trying to read.
+# is kept out of the popup, under the list someone is trying to read, and left in
+# the log file.
 load_colour_rules() {
     local rule line said
     local printed=()
@@ -419,11 +425,14 @@ load_colour_rules() {
     # Run before any rule is read, while this is still the directory the picker
     # was opened in: reading a path rule moves it.
     if [[ -n "$TS_COLOUR_RULES_COMMAND" ]]; then
-        # A read that timed out may have kept what it got so far, so its own
-        # status counts too.
-        if IFS= read -r -d '' -t 2 said \
-            < <( (eval "$TS_COLOUR_RULES_COMMAND") </dev/null 2>/dev/null; printf '\nexit %s\0' "$?") &&
-            [[ "${said##*$'\n'}" == "exit 0" ]]; then
+        # Judged by the read's own status first: one that timed out may have kept
+        # what it got so far.
+        if ! IFS= read -r -d '' -t 2 said \
+            < <( (eval "$TS_COLOUR_RULES_COMMAND") </dev/null 2>/dev/null; printf '\nexit %s\0' "$?"); then
+            log_colour_rules "not done within two seconds: $TS_COLOUR_RULES_COMMAND"
+        elif [[ "${said##*$'\n'}" != "exit 0" ]]; then
+            log_colour_rules "failed with ${said##*$'\n'}: $TS_COLOUR_RULES_COMMAND"
+        else
             while IFS= read -r line; do
                 printed+=("$line")
             done < <(printf '%s\n' "${said%$'\n'*}")
