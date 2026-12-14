@@ -78,20 +78,21 @@ Rules come from two places, and either is enough on its own:
 ```bash
 # file: ~/.config/tmux-sessionizer/tmux-sessionizer.conf
 
-# A fixed list.
+# Static rules.
 TS_COLOUR_RULES=(
     "name:Acme:blue"
     "name:Acme-api:green"
     "path:~/study:orange"
 )
 
-# A command that prints more rules, one per line. They are read after the list.
+# A command that prints more rules, one per line. They are read after the static ones.
 TS_COLOUR_RULES_COMMAND="acme-colours --all"
 ```
 
 The command runs in a shell every time the picker opens, so keep it quick. Its
-rules count only if it exits 0. If it is missing, fails, or goes two seconds
-without printing anything, the picker says nothing and uses the fixed list alone.
+rules count only if it exits 0 within two seconds. If it is missing, fails, or
+takes longer than that, whether it is silent or still printing, the picker says
+nothing and uses the static rules alone.
 
 ## Session Commands
 Session commands are for you to write / navigate without using tmux navigation commands.

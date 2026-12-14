@@ -407,22 +407,27 @@ add_colour_rule() {
 
 # The command gets no say until it has exited 0: one that fails halfway has told
 # half a story. Its exit status is sent after its output, on a line of its own,
-# and a read that waits two seconds for nothing gives up, so that a command which
-# hangs costs a pause instead of the picker. Whatever goes wrong is kept quiet,
-# because this runs inside the popup, under the list someone is trying to read.
+# and a NUL closes the whole. One read takes all of it, so its two seconds are a
+# limit on the command and not on the gaps between its lines: one that hangs, or
+# never stops printing, costs a pause instead of the picker. Whatever goes wrong
+# is kept quiet, because this runs inside the popup, under the list someone is
+# trying to read.
 load_colour_rules() {
-    local rule line last=""
+    local rule line said
     local printed=()
 
     # Run before any rule is read, while this is still the directory the picker
     # was opened in: reading a path rule moves it.
     if [[ -n "$TS_COLOUR_RULES_COMMAND" ]]; then
-        while IFS= read -r -t 2 line; do
-            printed+=("$line")
-            last="$line"
-        done < <( (eval "$TS_COLOUR_RULES_COMMAND") </dev/null 2>/dev/null; printf '\nexit %s\n' "$?")
-
-        [[ "$last" == "exit 0" ]] || printed=()
+        # A read that timed out may have kept what it got so far, so its own
+        # status counts too.
+        if IFS= read -r -d '' -t 2 said \
+            < <( (eval "$TS_COLOUR_RULES_COMMAND") </dev/null 2>/dev/null; printf '\nexit %s\0' "$?") &&
+            [[ "${said##*$'\n'}" == "exit 0" ]]; then
+            while IFS= read -r line; do
+                printed+=("$line")
+            done < <(printf '%s\n' "${said%$'\n'*}")
+        fi
     fi
 
     for rule in "${TS_COLOUR_RULES[@]}" "${printed[@]}"; do
