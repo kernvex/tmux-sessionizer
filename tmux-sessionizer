@@ -614,9 +614,12 @@ else
     fzf_options=(--footer 'ctrl-y  yank path' --bind "$yank_bind")
 
     # With --ansi fzf draws the escapes instead of showing them, and strips them
-    # from the line it hands back, to Enter and to {} alike. Only when there are
-    # rules: without them the picker is run exactly as it was before rules existed.
-    has_colour_rules && fzf_options+=(--ansi)
+    # from the line it hands back, to Enter and to {} alike. fzf's own highlight
+    # colour would land on top of the palette's, where it can be unreadable, so the
+    # characters a query matched are underlined and bold instead: -1 is the line's
+    # own colours, and hl+ is the line under the cursor. Only when there are rules:
+    # without them the picker is run exactly as it was before rules existed.
+    has_colour_rules && fzf_options+=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold')
 
     selected=$(find_dirs | fzf "${fzf_options[@]}")
 fi

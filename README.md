@@ -60,6 +60,10 @@ The colours are `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`,
 `white` and `orange`. What each one looks like is decided in one place, the
 `palette` function in the script.
 
+As soon as there are rules, the characters your query matches are underlined and
+bold on every line, in place of fzf's highlight colour, so they can be read on any
+of these.
+
 When several rules match a session:
 
 1. a `name` rule beats a `path` rule;
