@@ -154,6 +154,6 @@ This is for debugging purposes.
 
 ```bash
 # file: ~/.config/tmux-sessionizer/tmux-sessionizer.conf
-TS_LOG=file | echo # echo will echo to stdout, file will write to TS_LOG_FILE
+TS_LOG=file # will write logs to TS_LOG_FILE. The only other value is echo, which prints them to stdout
 TS_LOG_FILE=<file> # will write logs to <file> Defaults to ~/.local/share/tmux-sessionizer/tmux-sessionizer.logs
 ```
