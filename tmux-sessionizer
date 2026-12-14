@@ -32,7 +32,7 @@ PANE_CACHE_FILE="$PANE_CACHE_DIR/panes.cache"
 # # A command that prints more rules, one per line, in the same format
 # TS_COLOUR_RULES_COMMAND="acme-colours --all"
 #
-# TS_LOG=true # will write logs to ~/.local/share/tmux-sessionizer/tmux-sessionizer.logs
+# TS_LOG=file # will write logs to TS_LOG_FILE. The only other value is echo, which prints them to stdout
 # TS_LOG_FILE=<file> # will write logs to <file> Defaults to ~/.local/share/tmux-sessionizer/tmux-sessionizer.logs
 # ------------------------
 
