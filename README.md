@@ -37,6 +37,58 @@ tmux-sessionizer --yank "[TMUX] thing"
 It exits non-zero, and copies nothing, if the named session no longer exists or
 if no clipboard is reachable.
 
+## Colouring sessions
+
+Colour rules draw live sessions on a background of their own, so that the ones
+that belong together are found by eye. Only sessions are coloured; a directory
+never is. With no rules configured the picker looks as it always did.
+
+A rule is one line, `<kind>:<value>:<colour>`:
+
+| Kind | Matches a session | Example |
+|---|---|---|
+| `name` | whose name starts with the value, case-sensitively | `name:Acme:blue` |
+| `path` | whose directory is the value, or anywhere under it | `path:~/study:orange` |
+
+`name:Acme:blue` colours `Acme`, `Acme-api-42-login` and `Acme-api-2`, and leaves
+`acme-old` and `MyAcme` plain. Write the name as the picker shows it: a session
+started here from `acme.io` is called `acme_io`. A path is absolute or starts
+with `~`, and a link counts as the directory it leads to. The colour starts after
+the last colon, so a value may contain colons and spaces.
+
+The colours are `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`,
+`white` and `orange`. What each one looks like is decided in one place, the
+`palette` function in the script.
+
+When several rules match a session:
+
+1. a `name` rule beats a `path` rule;
+2. the longest name wins, and the deepest path wins;
+3. of two rules with the same value, the one listed first wins.
+
+If the winning rule names a colour that is not on the list, the line stays plain.
+A line that is not a rule is skipped, so blank lines and `#` comments are fine.
+
+Rules come from two places, and either is enough on its own:
+
+```bash
+# file: ~/.config/tmux-sessionizer/tmux-sessionizer.conf
+
+# A fixed list.
+TS_COLOUR_RULES=(
+    "name:Acme:blue"
+    "name:Acme-api:green"
+    "path:~/study:orange"
+)
+
+# A command that prints more rules, one per line. They are read after the list.
+TS_COLOUR_RULES_COMMAND="acme-colours --all"
+```
+
+The command runs in a shell every time the picker opens, so keep it quick. Its
+rules count only if it exits 0. If it is missing, fails, or goes two seconds
+without printing anything, the picker says nothing and uses the fixed list alone.
+
 ## Session Commands
 Session commands are for you to write / navigate without using tmux navigation commands.
 They are meant to be used with zsh/vim/tmux remaps.

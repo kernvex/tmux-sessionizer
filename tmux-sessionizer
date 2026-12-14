@@ -27,6 +27,11 @@ PANE_CACHE_FILE="$PANE_CACHE_DIR/panes.cache"
 # tmux-sessionizer -w 0 will execute the first command in window -t 69.
 # TS_SESSION_COMMANDS=(<cmd1> <cmd2>)
 #
+# # Draw sessions on a colour: name:<start of the name>:<colour>, path:<root>:<colour>
+# TS_COLOUR_RULES=("name:Acme:blue" "path:~/study:orange")
+# # A command that prints more rules, one per line, in the same format
+# TS_COLOUR_RULES_COMMAND="acme-colours --all"
+#
 # TS_LOG=true # will write logs to ~/.local/share/tmux-sessionizer/tmux-sessionizer.logs
 # TS_LOG_FILE=<file> # will write logs to <file> Defaults to ~/.local/share/tmux-sessionizer/tmux-sessionizer.logs
 # ------------------------
@@ -333,14 +338,163 @@ if [[ ${#TS_EXTRA_SEARCH_PATHS[@]} -gt 0 ]]; then
     TS_SEARCH_PATHS+=("${TS_EXTRA_SEARCH_PATHS[@]}")
 fi
 
-# utility function to find directories
-find_dirs() {
-    # list TMUX sessions
+# The palette: one name, the background it stands for, and a foreground picked to
+# be read on it. This is the only place a colour is spelled in codes. The eight
+# names follow the terminal's own theme; orange has no such slot, so it is an
+# index into the 256-colour cube. The foregrounds are cube indexes too (16 black,
+# 231 white), because fzf draws the line under the cursor in bold, and terminals
+# commonly turn bold theme-black into grey.
+#
+# Sets $paint, or fails on a name that is not in it.
+palette() {
+    case "$1" in
+    black)   paint=$'\033[40;38;5;231m' ;;
+    red)     paint=$'\033[41;38;5;231m' ;;
+    green)   paint=$'\033[42;38;5;16m' ;;
+    yellow)  paint=$'\033[43;38;5;16m' ;;
+    blue)    paint=$'\033[44;38;5;231m' ;;
+    magenta) paint=$'\033[45;38;5;231m' ;;
+    cyan)    paint=$'\033[46;38;5;16m' ;;
+    white)   paint=$'\033[47;38;5;16m' ;;
+    orange)  paint=$'\033[48;5;208;38;5;16m' ;;
+    *)       paint=""; return 1 ;;
+    esac
+}
+
+has_colour_rules() {
+    [[ ${#TS_COLOUR_RULES[@]} -gt 0 || -n "$TS_COLOUR_RULES_COMMAND" ]]
+}
+
+# Sets $real to the directory behind a path, so that a link and the folder it
+# leads to are one place to a path rule. A path that cannot be entered stands as
+# it is written. It moves the working directory rather than paying for a subshell
+# per session; list_painted_sessions is a subshell, which is where that ends.
+# Absolute paths only: anything else, the empty string included, would be read
+# from wherever the last call left off.
+resolve_dir() {
+    real="$1"
+    [[ "$1" == /* ]] && cd -P -- "$1" 2>/dev/null && real="$PWD"
+}
+
+# <kind>:<value>:<colour>. The kind ends at the first colon and the colour starts
+# after the last, so a value may hold colons and spaces of its own. A rule that
+# cannot be read is skipped: the picker is no place to report it.
+add_colour_rule() {
+    local kind="${1%%:*}" colour="${1##*:}" value="${1#*:}" real
+
+    [[ "$value" == *:* ]] || return
+    value="${value%:*}"
+
+    # An empty value would match every session there is.
+    [[ -n "$value" ]] || return
+
+    case "$kind" in
+    name)
+        name_values+=("$value")
+        name_colours+=("$colour")
+        ;;
+    path)
+        # Quoted in an array or printed by a command, ~ reaches here unexpanded.
+        [[ "$value" == "~" || "$value" == "~/"* ]] && value="$HOME${value:1}"
+        [[ "$value" == /* ]] || return
+
+        resolve_dir "$value"
+        path_values+=("${real%/}")
+        path_colours+=("$colour")
+        ;;
+    esac
+}
+
+# The command gets no say until it has exited 0: one that fails halfway has told
+# half a story. Its exit status is sent after its output, on a line of its own,
+# and a read that waits two seconds for nothing gives up, so that a command which
+# hangs costs a pause instead of the picker. Whatever goes wrong is kept quiet,
+# because this runs inside the popup, under the list someone is trying to read.
+load_colour_rules() {
+    local rule line last=""
+    local printed=()
+
+    # Run before any rule is read, while this is still the directory the picker
+    # was opened in: reading a path rule moves it.
+    if [[ -n "$TS_COLOUR_RULES_COMMAND" ]]; then
+        while IFS= read -r -t 2 line; do
+            printed+=("$line")
+            last="$line"
+        done < <( (eval "$TS_COLOUR_RULES_COMMAND") </dev/null 2>/dev/null; printf '\nexit %s\n' "$?")
+
+        [[ "$last" == "exit 0" ]] || printed=()
+    fi
+
+    for rule in "${TS_COLOUR_RULES[@]}" "${printed[@]}"; do
+        add_colour_rule "$rule"
+    done
+}
+
+# Sets $colour to what the winning rule says, or to nothing when no rule matches.
+# Any name rule beats any path rule, and within a kind the longest value wins:
+# every root that matches is an ancestor of the same directory, so the longest of
+# them is the deepest. Between two rules with one value, the first listed wins.
+colour_of_session() {
+    local i value real longest=0
+
+    colour=""
+    for ((i = 0; i < ${#name_values[@]}; i++)); do
+        value="${name_values[i]}"
+        if [[ "$1" == "$value"* && ${#value} -gt $longest ]]; then
+            longest=${#value}
+            colour="${name_colours[i]}"
+        fi
+    done
+
+    [[ $longest -eq 0 && ${#path_values[@]} -gt 0 ]] || return
+
+    resolve_dir "$2"
+    longest=-1
+    for ((i = 0; i < ${#path_values[@]}; i++)); do
+        value="${path_values[i]}"
+        if [[ "${real%/}/" == "$value/"* && ${#value} -gt $longest ]]; then
+            longest=${#value}
+            colour="${path_colours[i]}"
+        fi
+    done
+}
+
+# The same lines in the same order as list_sessions, some of them painted.
+# \033[K is what carries the background past the text to the end of the row.
+list_painted_sessions() (
+    current=""
+    name_values=() name_colours=() path_values=() path_colours=()
+
+    load_colour_rules
+    [[ -n "${TMUX}" ]] && current=$(tmux display-message -p '#S')
+
+    while IFS=$'\t' read -r name path; do
+        [[ "$name" == "$current" ]] && continue
+
+        colour_of_session "$name" "$path"
+        if palette "$colour"; then
+            printf '%s\033[K[TMUX] %s\033[m\n' "$paint" "$name"
+        else
+            printf '[TMUX] %s\n' "$name"
+        fi
+    done < <(tmux list-sessions -F "#{session_name}"$'\t'"#{session_path}" 2>/dev/null)
+)
+
+list_sessions() {
     if [[ -n "${TMUX}" ]]; then
         current_session=$(tmux display-message -p '#S')
         tmux list-sessions -F "[TMUX] #{session_name}" 2>/dev/null | grep -vFx "[TMUX] $current_session"
     else
         tmux list-sessions -F "[TMUX] #{session_name}" 2>/dev/null
+    fi
+}
+
+# utility function to find directories
+find_dirs() {
+    if has_colour_rules; then
+        list_painted_sessions
+    else
+        list_sessions
     fi
 
     # note: TS_SEARCH_PATHS is an array of paths to search for directories
@@ -457,7 +611,14 @@ else
     # the line you are about to act on. The footer is also the tell -- if a
     # submodule bump ever drops this feature, the missing row says so before a
     # keypress does.
-    selected=$(find_dirs | fzf --footer 'ctrl-y  yank path' --bind "$yank_bind")
+    fzf_options=(--footer 'ctrl-y  yank path' --bind "$yank_bind")
+
+    # With --ansi fzf draws the escapes instead of showing them, and strips them
+    # from the line it hands back, to Enter and to {} alike. Only when there are
+    # rules: without them the picker is run exactly as it was before rules existed.
+    has_colour_rules && fzf_options+=(--ansi)
+
+    selected=$(find_dirs | fzf "${fzf_options[@]}")
 fi
 
 if [[ -z $selected ]]; then
