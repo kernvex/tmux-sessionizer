@@ -95,6 +95,31 @@ takes longer than that, whether it is silent or still printing, the picker says
 nothing and uses the static rules alone. With `TS_LOG=file` the log says what went
 wrong.
 
+## The preview
+
+Beside the list, the picker describes the candidate under the cursor:
+
+- a live session: its windows by index and name, the keys `prefix+<index>` will
+  take you to; under a window that is split, each of its panes and what runs in it
+  (a pane running Claude Code, whose binary is named after its version, reads
+  `claude`);
+- a directory that is the top of a git repo: its branch and `git status --short`;
+- any other directory: what it holds.
+
+The preview takes the right 45% of the picker, and moves below the list, at half
+its height, when that would leave it narrower than 40 columns.
+
+The panel is also the sign that the feature is there: this picker lives in a
+fork, and a submodule bump that dropped the preview would leave the list alone on
+the screen, which is noticed before anything else is.
+
+The same description is available as a command, which is what the picker calls:
+
+```bash
+tmux-sessionizer --preview "[TMUX] thing" ""
+tmux-sessionizer --preview "$HOME/projects/thing" "$HOME/projects/thing"
+```
+
 ## Session Commands
 Session commands are for you to write / navigate without using tmux navigation commands.
 They are meant to be used with zsh/vim/tmux remaps.

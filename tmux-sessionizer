@@ -67,6 +67,9 @@ session_cmd=""
 user_selected=""
 split_type=""
 yank_candidate=""
+preview_requested=""
+preview_line=""
+preview_path=""
 VERSION="0.1.0"
 
 while [[ "$#" -gt 0 ]]; do
@@ -82,6 +85,11 @@ while [[ "$#" -gt 0 ]]; do
         echo "                         A candidate is a directory, or a live session as"
         echo "                         the picker lists it (\"[TMUX] <name>\"), which"
         echo "                         resolves to that session's directory."
+        echo "  --preview <line> <path>"
+        echo "                         Describe a candidate as the picker's preview does:"
+        echo "                         a live session (\"[TMUX] <name>\") by its windows"
+        echo "                         and panes, a directory by its git status or, when"
+        echo "                         it is not a repo, by its contents."
         exit 0
         ;;
     -s | --session)
@@ -114,6 +122,13 @@ while [[ "$#" -gt 0 ]]; do
 
         shift
         ;;
+    --preview)
+        # Always two values, as the picker passes them; the path may be empty.
+        preview_requested=1
+        preview_line="$2"
+        preview_path="$3"
+        shift 2
+        ;;
     --vsplit)
         split_type="vsplit"
         ;;
@@ -130,6 +145,11 @@ while [[ "$#" -gt 0 ]]; do
     esac
     shift
 done
+
+# The preview runs on every move of the cursor, and what it prints is the panel:
+# a log kept on screen would be drawn into it, and one kept in a file would gain
+# a line per keypress. It reads and changes nothing, so it logs nothing.
+[[ -n "$preview_requested" ]] && TS_LOG=""
 
 log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
 
@@ -320,9 +340,91 @@ handle_yank() {
     exit 0
 }
 
+# The preview: what fzf draws beside the list for the row under the cursor. It is
+# this script run again with the row's line and path, so that the code that
+# knows what a line means is the code that describes it.
+
+# One line of the preview. The slot is the column left for a mark of the line's
+# state; it is empty for now, and a filled one carries its own trailing space.
+preview_print() { # <slot> <text>
+    printf '%s%s\n' "$1" "$2"
+}
+
+# What a pane runs, as a person would name it. Claude Code's native binary is
+# installed under its version number, so a command that starts with a digit is
+# Claude: the same test tmux.conf's window pills make.
+preview_command() {
+    case "$1" in
+    [0-9]*) printf 'claude' ;;
+    *)      printf '%s' "$1" ;;
+    esac
+}
+
+# A live session: each window by index and handle, and under a split window each
+# of its panes. One list-panes call gives every pane of every window, in order,
+# split by the unit separator, which no window name will hold. The = makes the
+# name exact; without it tmux would take a prefix of another.
+preview_session() { # <name>
+    local idx name count pane cmd branch
+    local sep=$'\037' last="" seen=0
+
+    while IFS="$sep" read -r idx name count pane cmd; do
+        if [[ "$idx" != "$last" ]]; then
+            preview_print "" "$(printf '%2s  %s' "$idx" "$name")"
+            last="$idx"
+            seen=0
+        fi
+        [[ "$count" -gt 1 ]] || continue
+
+        seen=$((seen + 1))
+        if [[ "$seen" -eq "$count" ]]; then branch="└"; else branch="├"; fi
+        preview_print "" "$(printf '    %s %s  %s' "$branch" "$pane" "$(preview_command "$cmd")")"
+    done < <(tmux list-panes -s -t "=$1" \
+        -F "#{window_index}$sep#{window_name}$sep#{window_panes}$sep#{pane_index}$sep#{pane_current_command}" 2>/dev/null)
+
+    # Nothing at all: the session went between the list being drawn and now.
+    [[ -n "$last" ]] || preview_print "" "no session named $1"
+}
+
+# A walked directory. A repo is a directory that is the top of a git work tree;
+# a folder inside one is shown for what it holds, which its repo's status, shown
+# again on every folder in it, would not say. No optional locks: this runs on
+# every move of the cursor and must never hold up a git command run beside it.
+preview_directory() { # <dir>
+    local top here
+
+    if [[ ! -d "$1" ]]; then
+        preview_print "" "no directory at $1"
+        return
+    fi
+
+    top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)
+    here=$(cd -P -- "$1" 2>/dev/null && pwd)
+    if [[ -n "$top" && "$top" == "$here" ]]; then
+        git --no-optional-locks -C "$1" -c color.status=always status --short --branch 2>/dev/null
+        return
+    fi
+
+    ls -Ap -- "$1" 2>/dev/null || preview_print "" "cannot read $1"
+}
+
+handle_preview() { # <line> <path>
+    if [[ "$1" =~ ^\[TMUX\]\ (.+)$ ]]; then
+        preview_session "${BASH_REMATCH[1]}"
+    else
+        preview_directory "${2:-$1}"
+    fi
+    exit 0
+}
+
 # Before sanity_check: yanking a path needs neither fzf nor a running server.
 if [[ -n "$yank_candidate" ]]; then
     handle_yank "$yank_candidate"
+fi
+
+# Nor does describing one.
+if [[ -n "$preview_requested" ]]; then
+    handle_preview "$preview_line" "$preview_path"
 fi
 
 sanity_check
@@ -625,37 +727,39 @@ else
     ts_self="${BASH_SOURCE[0]}"
     [[ "$ts_self" == */* ]] || ts_self="$(command -v -- "$ts_self" 2>/dev/null || printf '%s' "$ts_self")"
 
+    # fzf is given the whole row and told which fields it shows, searches and
+    # returns; the preview reads the row's path, which is never shown.
+    #
     # With --ansi fzf draws the escapes instead of showing them, and strips them
     # from the line it hands back, to Enter and to the placeholder alike. fzf's
     # own highlight colour would land on top of the palette's, where it can be
     # unreadable, so the characters a query matched are underlined and bold
     # instead: -1 is the line's own colours, and hl+ is the line under the cursor.
-    #
-    # Only when there are rules is fzf given the whole row, and told which fields
-    # it shows, searches and returns. Without them it is given the line alone and
-    # run exactly as it was before rules existed.
+    # Only rules paint a row, so without them the list is drawn as it always was.
+    fzf_rows=(--delimiter "$FS" --with-nth 1,2,3 --nth 1,3 --accept-nth 3)
     if has_colour_rules; then
-        line="{s3}"
-        rows=(cat)
-        fzf_rows=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold'
-            --delimiter "$FS" --with-nth 1,2,3 --nth 1,3 --accept-nth 3)
-    else
-        line="{}"
-        # Bytes, not characters: in a UTF-8 locale cut stops at the first name
-        # that is not valid UTF-8, and every line after it would be lost.
-        rows=(env LC_ALL=C cut -d "$FS" -f 3)
-        fzf_rows=()
+        fzf_rows+=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold')
     fi
-    printf -v yank_bind 'ctrl-y:execute-silent(%q --yank %s)+abort' "$ts_self" "$line"
+    printf -v yank_bind 'ctrl-y:execute-silent(%q --yank {s3})+abort' "$ts_self"
+
+    # The preview is this script again, given the row's line and its path, quoted
+    # by fzf like the yank's. It sits on the right at 45% of the picker, and goes
+    # below the list, at half its height, once that would leave it narrower than
+    # 40 columns: in a popup 90% of the terminal wide, a terminal of about 100
+    # columns or fewer. The width is fzf's, so the same rule holds in the popup
+    # and in a terminal of its own.
+    printf -v preview_cmd '%q --preview {s3} {s4}' "$ts_self"
+    fzf_preview=(--preview "$preview_cmd" --preview-window 'right,45%,<40(down,50%)')
 
     # A footer, not a header: --header sits between the prompt and the first
     # result, which is exactly where the cursor starts, so it separates you from
     # the line you are about to act on. The footer is also the tell -- if a
     # submodule bump ever drops this feature, the missing row says so before a
-    # keypress does.
-    fzf_options=(--footer 'ctrl-y  yank path' --bind "$yank_bind" "${fzf_rows[@]}")
+    # keypress does. The preview is its own tell: a picker with no panel beside
+    # it has lost the preview.
+    fzf_options=(--footer 'ctrl-y  yank path' --bind "$yank_bind" "${fzf_rows[@]}" "${fzf_preview[@]}")
 
-    selected=$(find_dirs | "${rows[@]}" | fzf "${fzf_options[@]}")
+    selected=$(find_dirs | fzf "${fzf_options[@]}")
 fi
 
 if [[ -z $selected ]]; then
