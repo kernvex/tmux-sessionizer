@@ -1485,7 +1485,7 @@ else
         printf -v btab_bind 'btab:transform:%q --tab up {s3} {s6}' "$ts_self"
         printf -v group_bind 'ctrl-t:transform:%q --group-key {+f}' "$ts_self"
         group_binds=(--multi --bind "$tab_bind" --bind "$btab_bind" --bind "$group_bind")
-        footer="$footer    ctrl-t  group selected"
+        footer="$footer    ctrl-t  group"
     fi
 
     fzf_options=(--footer "$footer" --bind "$yank_bind" "${fzf_rows[@]}" "${digit_binds[@]}" "${edit_bind[@]}" "${group_binds[@]}" "${fzf_preview[@]}")
