@@ -29,7 +29,8 @@ The path goes to `pbcopy` where it exists, and otherwise to the tmux buffer
 loaded with `-w`, which forwards it to the terminal over OSC 52. It is written
 without a trailing newline, so pasting it at a prompt does not run the command.
 
-The same thing is available as a command, which is what the key binding calls:
+The same thing is available as a command (the key calls `--yank-key` with the
+row's path, which does the same and then closes the picker):
 
 ```bash
 tmux-sessionizer --yank "$HOME/projects/thing"
