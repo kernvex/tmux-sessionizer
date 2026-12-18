@@ -95,6 +95,26 @@ takes longer than that, whether it is silent or still printing, the picker says
 nothing and uses the static rules alone. With `TS_LOG=file` the log says what went
 wrong.
 
+## Marks
+
+Marks give sessions numbers 1-9, as Harpoon does. Marked sessions are listed
+first, by number, under a `Marks` header that is there only when a mark is; an
+empty number between two marks is shown, so no number moves. A marked session is
+not listed again below. The current session, if it holds a mark, stays in its
+place, dimmed, and cannot be chosen.
+
+A digit pressed on an empty search box jumps to that mark. Once something is
+typed, a digit is typed like any other character, and so is a digit whose number
+holds no mark.
+
+The marks are kept by a separate store, named in the config. Unset, there are no
+marks and the picker is exactly as it was:
+
+```bash
+# Answers `marks list` with "<N>\t<name>\t<dir>" lines, and `marks get <N>`.
+TS_STORE_COMMAND='~/.local/bin/tmux-sessionizer-store'
+```
+
 ## Session Commands
 Session commands are for you to write / navigate without using tmux navigation commands.
 They are meant to be used with zsh/vim/tmux remaps.
