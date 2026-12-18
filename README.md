@@ -157,6 +157,9 @@ the current session. A group with nothing left to list has no header. A member
 whose session is gone is listed dimmed, by name, and Enter reopens it as it does
 a mark, with the same refusals.
 
+A group may have a colour, one of blue, green, pink or cyan; its header is drawn
+in it. The members' lines keep whatever their colour rules paint them.
+
 ## The store
 
 Marks and groups are kept by a separate store, named in the config. Unset, there
@@ -165,7 +168,8 @@ are no marks or groups and the picker is exactly as it was:
 ```bash
 # Answers `marks list` with "<N>\t<name>\t<dir>" lines, `marks get <N>` with
 # "<name>\t<dir>", `groups list` with "<group>\t<name>\t<dir>" lines (by group
-# in the order they were made, then join order), and `resolve <name> <dir>` with
+# in the order they were made, then join order), `groups names` with
+# "<group>[\t<colour>]" lines, and `resolve <name> <dir>` with
 # the session to go to (reopened if it is gone), or a non-zero exit and the
 # reason why not on stderr.
 TS_STORE_COMMAND='~/.local/bin/tmux-sessionizer-store'
