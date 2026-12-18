@@ -72,6 +72,8 @@ user_selected=""
 split_type=""
 yank_candidate=""
 digit=""
+revive_name=""
+revive_dir=""
 VERSION="0.1.0"
 
 while [[ "$#" -gt 0 ]]; do
@@ -89,6 +91,8 @@ while [[ "$#" -gt 0 ]]; do
         echo "                         resolves to that session's directory."
         echo "  --digit <1-9>          The picker's own: what a digit key does. Prints fzf"
         echo "                         actions; jumps to that mark if the query is empty."
+        echo "  --revive <name> <dir>  The picker's own: Enter on an entry whose session is"
+        echo "                         gone. Prints fzf actions; reopens it, or says why not."
         exit 0
         ;;
     -s | --session)
@@ -125,6 +129,10 @@ while [[ "$#" -gt 0 ]]; do
         digit="$2"
         shift
         ;;
+    --revive)
+        revive_name="$2" revive_dir="$3"
+        shift 2
+        ;;
     --vsplit)
         split_type="vsplit"
         ;;
@@ -142,9 +150,9 @@ while [[ "$#" -gt 0 ]]; do
     shift
 done
 
-# Not for a digit: its stdout is read by fzf as actions, and with TS_LOG=echo the
-# log is stdout too.
-[[ -n "$digit" ]] || log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
+# Not for a digit or a revival: their stdout is read by fzf as actions, and with
+# TS_LOG=echo the log is stdout too.
+[[ -n "$digit$revive_name" ]] || log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
 
 # Validate split options are only used with session commands
 if [[ -n "$split_type" && -z "$session_idx" ]]; then
@@ -362,15 +370,44 @@ live_session_path() {
 
 same_dir() { [[ "${1%/}" == "${2%/}" ]]; }
 
+# The store's resolution of an entry (a mark, a group member), with its reason
+# when it refuses: stdout and stderr together, which the exit status tells apart.
+store_said() {
+    [[ -n "$TS_STORE_COMMAND" ]] || return 1
+    (eval "$TS_STORE_COMMAND"' "$@"') </dev/null 2>&1
+}
+
+# Goes to the session an entry leads to, for a digit or for Enter on a row whose
+# session is gone, and prints the fzf actions that follow. The store decides
+# (`resolve`): the live session by that name in that directory, or the same
+# reopened there if there is none; a name held in another directory and a
+# directory that is gone are refused. A refusal is said on the status line and
+# leaves the picker as it was. A session reopened here is hydrated as one opened
+# from its directory would be; hydrate's log is kept off stdout, which fzf reads.
+# The switch names the session exactly (=): a bare -t would take a prefix, and a
+# jump must never land on a lookalike.
+revive() { # <name> <dir>
+    local name="$1" dir="$2" said live_path existed=""
+
+    live_session_path "$name" && existed=1
+    if said=$(store_said resolve "$name" "$dir") && [[ -n "$said" ]]; then
+        [[ -n "$existed" ]] || hydrate "$said" "$dir" >/dev/null 2>&1
+        tmux switch-client -t "=$said" 2>/dev/null && echo abort
+    else
+        tmux display-message "${said:-the marks store did not answer for $name}" 2>/dev/null
+    fi
+    exit 0
+}
+
 # A digit key in the picker. fzf runs this through `transform` and reads what it
 # prints as actions: `put` types the digit, `abort` closes the picker, nothing at
 # all leaves it as it was. So a digit is typed whenever there is a query, and on
 # an empty box whenever its number holds no mark (no marks at all included); with
-# a mark, the client goes there. The current session's own mark does nothing, as
-# Enter on its row does. The switch names the session exactly (=): a bare -t
-# would take a prefix, and a jump must never land on a lookalike.
+# a mark, the client goes where the mark leads (revive). The current session's
+# own mark does nothing, as Enter on its row does; a mark whose name the current
+# session holds in another directory is a clash like any other.
 handle_digit() {
-    local n="$1" entry name dir current live_path
+    local n="$1" entry name dir current
 
     if [[ -n "$FZF_QUERY" ]] || ! entry=$(store marks get "$n") || [[ -z "$entry" ]]; then
         echo put
@@ -378,19 +415,17 @@ handle_digit() {
     fi
     name="${entry%%$'\t'*}" dir="${entry#*$'\t'}"
 
-    current=$(tmux display-message -p '#S' 2>/dev/null)
-    [[ "$name" == "$current" ]] && exit 0
+    current=$(tmux display-message -p "#{session_name}"$'\t'"#{session_path}" 2>/dev/null)
+    [[ "$name" == "${current%%$'\t'*}" ]] && same_dir "${current#*$'\t'}" "$dir" && exit 0
 
-    if live_session_path "$name" && same_dir "$live_path" "$dir"; then
-        tmux switch-client -t "=$name" && echo abort
-    else
-        tmux display-message "mark $n: no session $name in $dir" 2>/dev/null
-    fi
-    exit 0
+    revive "$name" "$dir"
 }
 
 if [[ -n "$digit" ]]; then
     handle_digit "$digit"
+fi
+if [[ -n "$revive_name" ]]; then
+    revive "$revive_name" "$revive_dir"
 fi
 
 sanity_check
@@ -541,7 +576,7 @@ colour_of_session() {
     done
 }
 
-# Every candidate the picker offers is a row of five fields, split by the unit
+# Every candidate the picker offers is a row of six fields, split by the unit
 # separator, a control character fzf draws as nothing:
 #
 #   1  tag     a name the row is filed under, or empty    shown, searched
@@ -550,27 +585,29 @@ colour_of_session() {
 #   4  path    the directory the line stands for          kept for the picker's own use
 #   5  place   a mark's number, or what an inert row      shown first, never searched
 #              says, or empty
+#   6  entry   the name of an entry (a mark) whose        never shown; Enter reopens it
+#              session is gone, or empty                  at its path (revive)
 #
 # A filled slot carries its own trailing space, so an empty one leaves no gap and
 # gives a search nothing to find. A painted row opens its colour before the tag and
 # closes it after the line, so whatever fills the slots sits on the same
 # background; \033[K is what carries it past the text to the end of the row.
 #
-# The place comes last so that no field before it moves, and is shown first. It
-# ends with a separator of its own: fzf splits the shown line again, and a last
-# field with nothing after it would run into the tag and be searched with it.
+# The place and the entry come last so that no field before them moves; the place
+# is shown first. The row ends with a separator of its own: fzf splits the shown
+# line again, and a last field with nothing after it would run into the tag and be
+# searched with it.
 #
 # An INERT row is one with an empty line: the Marks header, an empty number, the
-# current session's mark, a mark whose session is not running. It is all place,
-# so a query never matches it and it is gone the moment one is typed, and Enter
-# on it does nothing.
+# current session's mark. It is all place, so a query never matches it and it is
+# gone the moment one is typed, and Enter on it does nothing.
 FS=$'\037'
 DIM=$'\033[2m' BOLD=$'\033[1m' PLAIN=$'\033[m'
 
-row() { # <paint> <tag> <glyph> <line> <path> [place]
+row() { # <paint> <tag> <glyph> <line> <path> [place] [entry]
     local open="" close=""
     [[ -n "$1" ]] && open="$1"$'\033[K' close=$'\033[m'
-    printf '%s%s%s%s%s%s%s%s%s%s%s%s\n' "$open" "$2" "$FS" "$3" "$FS" "$4" "$close" "$FS" "$5" "$FS" "${6:-}" "$FS"
+    printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' "$open" "$2" "$FS" "$3" "$FS" "$4" "$close" "$FS" "$5" "$FS" "${6:-}" "$FS" "${7:-}" "$FS"
 }
 
 # The live sessions as "<name>\t<path>", oldest first. tmux lists them by name, so
@@ -602,8 +639,10 @@ load_marks() {
 # mark: then it keeps its place, dimmed and inert, so that no number moves.
 #
 # A mark is a name AND a directory: a live session by that name working somewhere
-# else is not the one marked. A mark with no session to go to is shown inert and
-# dimmed by name alone, without the [TMUX] of a live one.
+# else is not the one marked. A mark with no session to go to is shown dimmed, by
+# name alone, without the [TMUX] of a live one; it can be searched for and chosen,
+# and Enter reopens it (revive). One whose directory is gone says so, and Enter
+# refuses it there, leaving the mark for its owner to drop.
 #
 # A subshell, because reading a path rule moves the working directory.
 list_session_rows() (
@@ -632,7 +671,9 @@ list_session_rows() (
                 [[ "${live_names[i]}" == "$name" ]] && same_dir "${live_paths[i]}" "$dir" && break
             done
             if ((i == ${#live_names[@]})); then
-                row "" "" "" "" "$dir" "${DIM}$n $name${PLAIN}"
+                line="$name"
+                [[ -d "$dir" ]] || line="$name (missing)"
+                row "$DIM" "" "" "$line" "$dir" "${DIM}$n${PLAIN} " "$name"
                 continue
             fi
 
@@ -680,7 +721,7 @@ find_dirs() {
     # sort -u covers the loop only, never the session list above: overlapping search
     # paths (~/ at depth 2 and ~/work:2 can both reach the same directory) would
     # otherwise offer it twice in the picker.
-    done | sort -u | awk -v fs="$FS" '{ print fs fs $0 fs $0 fs fs }'
+    done | sort -u | awk -v fs="$FS" '{ print fs fs $0 fs $0 fs fs fs }'
 }
 
 handle_session_cmd() {
@@ -782,15 +823,20 @@ else
     # and run exactly as it was before either existed.
     #
     # Enter on an inert row (see row) is ignored rather than accepted: accepting
-    # would hand back an empty line and close the picker on nothing. The test is a
-    # plain one, because fzf runs it with $SHELL, which may be fish.
+    # would hand back an empty line and close the picker on nothing. Enter on an
+    # entry whose session is gone is handed to this script, which reopens it at the
+    # row's path (revive): accepting would hand back a bare name, and a bare name
+    # is no directory. exec ends the line there, so the accept after it never
+    # runs. Plain tests and exec, because fzf runs it with $SHELL, which may be
+    # fish.
     load_marks
+    printf -v enter_bind 'enter:transform:[ -z {s6} ] || exec %q --revive {s6} {s4}; [ -n {s3} ] && echo accept || echo ignore' "$ts_self"
     if has_colour_rules || [[ -n "$marks" ]]; then
         line="{s3}"
         rows=(cat)
         fzf_rows=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold'
             --delimiter "$FS" --with-nth 5,1,2,3 --nth 2,4 --accept-nth 3
-            --bind 'enter:transform:[ -n {s3} ] && echo accept || echo ignore')
+            --bind "$enter_bind")
     else
         line="{}"
         # Bytes, not characters: in a UTF-8 locale cut stops at the first name
