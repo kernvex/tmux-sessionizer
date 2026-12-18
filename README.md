@@ -17,7 +17,9 @@ if you execute tmux-sessionizer without any parameters it will FZF set of defaul
 the absolute directory it stands for -- to the clipboard, and closes the picker
 instead of jumping to a session. A directory is its own candidate path; a live
 session listed as `[TMUX] <name>` resolves to the directory that session works
-in, so every line in the picker yields a path.
+in, and a mark or group member whose session is gone to the directory it names.
+On a header or an empty number, which Enter does nothing on either, `ctrl-y` does
+nothing and the picker stays open.
 
 The key is `ctrl-y` rather than a bare `y` because fzf has no normal mode: a
 printable key would go into the query and make any directory containing that
@@ -129,7 +131,8 @@ Marks give sessions numbers 1-9, as Harpoon does. Marked sessions are listed
 first, by number, under a `Marks` header that is there only when a mark is; an
 empty number between two marks is shown, so no number moves. A marked session is
 not listed again below. The current session, if it holds a mark, stays in its
-place, dimmed, and cannot be chosen.
+place, dimmed, and cannot be chosen. The picker opens with the cursor on the
+first row that can be chosen, so Ctrl-f then Enter still goes somewhere.
 
 A digit pressed on an empty search box jumps to that mark. Once something is
 typed, a digit is typed like any other character, and so is a digit whose number
@@ -148,7 +151,8 @@ way; it stays until you drop it.
 Sessions put in a named group by hand are listed together. While the search box
 is empty, each group is a section under a header of its name, after the marks,
 in the order the groups were made, its members in the order they joined; the
-sessions in no group come after. The headers go as soon as anything is typed.
+sessions in no group come after. The headers go as soon as anything is typed:
+they hold nothing to search, so no query matches them.
 Every grouped row carries its group's name, dimmed, before the session, and that
 name is searched: typing a group's name lists its members.
 

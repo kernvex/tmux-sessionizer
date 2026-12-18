@@ -72,6 +72,7 @@ session_cmd=""
 user_selected=""
 split_type=""
 yank_candidate=""
+yank_key=""
 preview_requested=""
 preview_line=""
 preview_path=""
@@ -104,6 +105,9 @@ while [[ "$#" -gt 0 ]]; do
         echo "                         A candidate is a directory, or a live session as"
         echo "                         the picker lists it (\"[TMUX] <name>\"), which"
         echo "                         resolves to that session's directory."
+        echo "  --yank-key <path>      The picker's own: what ctrl-y does on a row Enter"
+        echo "                         acts on. Copies the row's path, as --yank, and"
+        echo "                         prints fzf's abort."
         echo "  --preview <line> <path>"
         echo "                         Describe a candidate as the picker's preview does:"
         echo "                         a live session (\"[TMUX] <name>\") by its windows"
@@ -153,6 +157,10 @@ while [[ "$#" -gt 0 ]]; do
             exit 1
         fi
 
+        shift
+        ;;
+    --yank-key)
+        yank_candidate="$2" yank_key=1
         shift
         ;;
     --preview)
@@ -215,9 +223,9 @@ done
 # its stdout as actions.
 [[ -n "$refresh_dir" ]] && TS_LOG=""
 
-# Not for a digit, a revival, Tab or ctrl-t: their stdout is read by fzf as
+# Not for a digit, a revival, Tab, ctrl-t or ctrl-y: their stdout is read by fzf as
 # actions, and with TS_LOG=echo the log is stdout too.
-[[ -n "$digit$revive_name$tab_way$group_key_rows" ]] || log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
+[[ -n "$digit$revive_name$tab_way$group_key_rows$yank_key" ]] || log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
 
 # Validate split options are only used with session commands
 if [[ -n "$split_type" && -z "$session_idx" ]]; then
@@ -600,6 +608,14 @@ handle_preview() { # <line> <path>
 
 # Before sanity_check: yanking a path needs neither fzf nor a running server.
 if [[ -n "$yank_candidate" ]]; then
+    # From ctrl-y, fzf reads stdout as actions, and stderr would be drawn over
+    # the picker: the toast says how the yank went, and the picker closes
+    # either way, as it always did.
+    if [[ -n "$yank_key" ]]; then
+        (handle_yank "$yank_candidate") >/dev/null 2>&1
+        echo abort
+        exit 0
+    fi
     handle_yank "$yank_candidate"
 fi
 
@@ -1227,7 +1243,11 @@ list_session_rows() (
 # again. The walk is kept under another name until it is complete, so that a
 # refresh finding `walked` can count on it being whole.
 find_dirs() {
-    list_session_rows | keep sessions
+    if [[ -n "${session_rows+set}" ]]; then
+        [[ -z "$session_rows" ]] || printf '%s\n' "$session_rows"
+    else
+        list_session_rows
+    fi | keep sessions
     walk_dirs | keep walking
     [[ -z "$live_dir" ]] || mv "$live_dir/walking" "$live_dir/walked"
 }
@@ -1441,7 +1461,11 @@ else
     if has_colour_rules || [[ -n "$marks" ]] || [[ -n "$groups" ]]; then
         fzf_rows+=(--color 'hl:-1:underline:bold,hl+:-1:underline:bold')
     fi
-    printf -v yank_bind 'ctrl-y:execute-silent(%q --yank {s3})+abort' "$ts_self"
+    # ctrl-y copies the row's path, the same field the preview reads: on a
+    # session it is the session's directory, and on an entry whose session is
+    # gone the directory it names (its line is a bare name, no path). On an
+    # inert row it does nothing, as Enter does.
+    printf -v yank_bind 'ctrl-y:transform:[ -z {s3} ] || exec %q --yank-key {s4}' "$ts_self"
 
     # The preview is this script again, given the row's line and its path, quoted
     # by fzf like the yank's. It sits on the right at 45% of the picker, and goes
@@ -1530,6 +1554,19 @@ else
         fzf_options+=(--id-nth 3,4,5 --bind "$refresh_bind" --bind 'load:untrack-current')
     else
         live_dir=""
+    fi
+
+    # The cursor starts on the first row Enter acts on, not on a header or an
+    # empty number above it, so Ctrl-f then Enter goes somewhere, as it did
+    # before there were sections. The session rows are made before fzf starts,
+    # so where that row is is known; it moves the cursor once, as soon as fzf
+    # has the rows up to it, and never again: not after a live refresh, which
+    # keeps the cursor where it is, nor once something is typed. Plain tests
+    # and echo, for the reason the Enter bind gives.
+    session_rows=$(list_session_rows)
+    first=$(awk -F "$FS" '$3 != "" { print NR; found = 1; exit } END { if (!found) print NR + 1 }' <<<"$session_rows")
+    if [[ -n "$session_rows" ]] && ((first > 1)); then
+        fzf_options+=(--bind "result:transform:[ -n {q} ] && echo 'unbind(result)'; [ -z {q} ] && [ \"\$FZF_TOTAL_COUNT\" -ge $first ] && echo 'pos($first)+unbind(result)'")
     fi
 
     selected=$(find_dirs | fzf "${fzf_options[@]}")
