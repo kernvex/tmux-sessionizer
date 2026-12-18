@@ -160,6 +160,15 @@ a mark, with the same refusals.
 A group may have a colour, one of blue, green, pink or cyan; its header is drawn
 in it. The members' lines keep whatever their colour rules paint them.
 
+Several sessions can be put in a group at once. `Tab` (or `Shift-Tab`) selects
+a session's row, live or gone, and passes over headers and directories without
+selecting them; `ctrl-t` then opens the store's group chooser for the selected
+sessions, or for the session under the cursor when none is selected. The chooser
+says on the status line what it did, and the picker closes. On a row that is no
+session, with nothing selected, `ctrl-t` says so and the picker stays as it was.
+Enter still goes to the row under the cursor alone, whatever is selected, and
+the selection is kept while the list refreshes.
+
 ## The store
 
 Marks and groups are kept by a separate store, named in the config. Unset, there
@@ -171,7 +180,8 @@ are no marks or groups and the picker is exactly as it was:
 # in the order they were made, then join order), `groups names` with
 # "<group>[\t<colour>]" lines, and `resolve <name> <dir>` with
 # the session to go to (reopened if it is gone), or a non-zero exit and the
-# reason why not on stderr.
+# reason why not on stderr. `groups path` answering at all offers ctrl-t, which
+# runs `groups choose <name> <dir> [<name> <dir> ...]` on the terminal.
 TS_STORE_COMMAND='~/.local/bin/tmux-sessionizer-store'
 ```
 
