@@ -143,13 +143,31 @@ in another directory: a mark never lands on the wrong session. A mark whose
 directory no longer exists is listed with `(missing)`, and is refused the same
 way; it stays until you drop it.
 
-The marks are kept by a separate store, named in the config. Unset, there are no
-marks and the picker is exactly as it was:
+## Groups
+
+Sessions put in a named group by hand are listed together. While the search box
+is empty, each group is a section under a header of its name, after the marks,
+in the order the groups were made, its members in the order they joined; the
+sessions in no group come after. The headers go as soon as anything is typed.
+Every grouped row carries its group's name, dimmed, before the session, and that
+name is searched: typing a group's name lists its members.
+
+A member is listed once: under its mark if it has one, and not at all if it is
+the current session. A group with nothing left to list has no header. A member
+whose session is gone is listed dimmed, by name, and Enter reopens it as it does
+a mark, with the same refusals.
+
+## The store
+
+Marks and groups are kept by a separate store, named in the config. Unset, there
+are no marks or groups and the picker is exactly as it was:
 
 ```bash
 # Answers `marks list` with "<N>\t<name>\t<dir>" lines, `marks get <N>` with
-# "<name>\t<dir>", and `resolve <name> <dir>` with the session to go to (reopened
-# if it is gone), or a non-zero exit and the reason why not on stderr.
+# "<name>\t<dir>", `groups list` with "<group>\t<name>\t<dir>" lines (by group
+# in the order they were made, then join order), and `resolve <name> <dir>` with
+# the session to go to (reopened if it is gone), or a non-zero exit and the
+# reason why not on stderr.
 TS_STORE_COMMAND='~/.local/bin/tmux-sessionizer-store'
 ```
 
