@@ -105,7 +105,8 @@ Beside the list, the picker describes the candidate under the cursor:
   take you to; under a window that is split, each of its panes and what runs in it
   (a pane running Claude Code, whose binary is named after its version, reads
   `claude`);
-- a directory that is the top of a git repo: its branch and `git status --short`;
+- a directory in a git repo, its top or any folder inside it: the repo's branch
+  and `git status --short`, of that folder's changes only;
 - any other directory: what it holds.
 
 A mark whose session is not running is described by its directory; the `Marks`

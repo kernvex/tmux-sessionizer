@@ -112,7 +112,7 @@ while [[ "$#" -gt 0 ]]; do
         echo "                         Describe a candidate as the picker's preview does:"
         echo "                         a live session (\"[TMUX] <name>\") by its windows"
         echo "                         and panes, a directory by its git status or, when"
-        echo "                         it is not a repo, by its contents."
+        echo "                         it is in no repo, by its contents."
         echo "  --digit <1-9>          The picker's own: what a digit key does. Prints fzf"
         echo "                         actions; jumps to that mark if the query is empty."
         echo "  --revive <name> <dir>  The picker's own: Enter on an entry whose session is"
@@ -571,22 +571,19 @@ preview_session() { # <name>
     done
 }
 
-# A walked directory. A repo is a directory that is the top of a git work tree;
-# a folder inside one is shown for what it holds, which its repo's status, shown
-# again on every folder in it, would not say. No optional locks: this runs on
-# every move of the cursor and must never hold up a git command run beside it.
+# A walked directory. Any folder in a git work tree, its top or a folder inside
+# it, is shown by its repo's branch and short status, the status only of what
+# is in that folder (the pathspec `.`, paths shown relative to it). No optional
+# locks: this runs on every move of the cursor and must never hold up a git
+# command run beside it.
 preview_directory() { # <dir>
-    local top here
-
     if [[ ! -d "$1" ]]; then
         preview_print "" "no directory at $1"
         return
     fi
 
-    top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)
-    here=$(cd -P -- "$1" 2>/dev/null && pwd)
-    if [[ -n "$top" && "$top" == "$here" ]]; then
-        git --no-optional-locks -C "$1" -c color.status=always status --short --branch 2>/dev/null
+    if [[ "$(git -C "$1" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]]; then
+        git --no-optional-locks -C "$1" -c color.status=always status --short --branch -- . 2>/dev/null
         return
     fi
 
