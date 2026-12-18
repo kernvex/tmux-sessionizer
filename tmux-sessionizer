@@ -935,11 +935,11 @@ else
     # row's path (revive): accepting would hand back a bare name, and a bare name
     # is no directory. exec ends the line there, so the accept after it never
     # runs. Plain tests and exec, because fzf runs it with $SHELL, which may be
-    # fish.
+    # fish. A double click is fzf's other accept, and is given the same test.
     load_marks
-    printf -v enter_bind 'enter:transform:[ -z {s6} ] || exec %q --revive {s6} {s4}; [ -n {s3} ] && echo accept || echo ignore' "$ts_self"
+    printf -v on_accept 'transform:[ -z {s6} ] || exec %q --revive {s6} {s4}; [ -n {s3} ] && echo accept || echo ignore' "$ts_self"
     fzf_rows=(--delimiter "$FS" --with-nth 5,1,2,3 --nth 2,4 --accept-nth 3
-        --bind "$enter_bind")
+        --bind "enter:$on_accept" --bind "double-click:$on_accept")
     if has_colour_rules || [[ -n "$marks" ]]; then
         fzf_rows+=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold')
     fi
