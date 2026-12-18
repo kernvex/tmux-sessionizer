@@ -135,11 +135,21 @@ A digit pressed on an empty search box jumps to that mark. Once something is
 typed, a digit is typed like any other character, and so is a digit whose number
 holds no mark.
 
+A mark is a session name and its directory, and it outlives the session. A mark
+whose session is gone is listed dimmed, by name alone; its digit, or Enter on it,
+reopens the session under that name in that directory and goes there. The jump is
+refused, with a message naming both directories, when the name is now a session
+in another directory: a mark never lands on the wrong session. A mark whose
+directory no longer exists is listed with `(missing)`, and is refused the same
+way; it stays until you drop it.
+
 The marks are kept by a separate store, named in the config. Unset, there are no
 marks and the picker is exactly as it was:
 
 ```bash
-# Answers `marks list` with "<N>\t<name>\t<dir>" lines, and `marks get <N>`.
+# Answers `marks list` with "<N>\t<name>\t<dir>" lines, `marks get <N>` with
+# "<name>\t<dir>", and `resolve <name> <dir>` with the session to go to (reopened
+# if it is gone), or a non-zero exit and the reason why not on stderr.
 TS_STORE_COMMAND='~/.local/bin/tmux-sessionizer-store'
 ```
 
