@@ -1074,7 +1074,10 @@ load_groups() {
 # refuses the rest, and one written in by hand is no colour here either), the
 # colour its conversations wear on their prompt bars. The header only: the
 # members' lines keep their colour rules' paint. The terminal's own colours, as
-# the palette's; pink is its magenta.
+# the palette's; pink is its magenta. The same names and codes are the dotfiles
+# store's GROUP_SGR (its chooser draws the colour box with them), and tmux.conf's
+# @claude_pill_hue maps the names to theme colours for the window pills: a
+# colour added or redrawn here is changed there too.
 group_tint() { # <group>
     local name colour
     tint=""
