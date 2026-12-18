@@ -368,7 +368,7 @@ has_colour_rules() {
 # Sets $real to the directory behind a path, so that a link and the folder it
 # leads to are one place to a path rule. A path that cannot be entered stands as
 # it is written. It moves the working directory rather than paying for a subshell
-# per session; list_painted_sessions is a subshell, which is where that ends.
+# per session; list_session_rows is a subshell, which is where that ends.
 # Absolute paths only: anything else, the empty string included, would be read
 # from wherever the last call left off.
 resolve_dir() {
@@ -473,43 +473,47 @@ colour_of_session() {
     done
 }
 
-# The same lines in the same order as list_sessions, some of them painted.
-# \033[K is what carries the background past the text to the end of the row.
-list_painted_sessions() (
-    current=""
+# Every candidate the picker offers is a row of four fields, split by the unit
+# separator, a control character fzf draws as nothing:
+#
+#   1  tag     a name the row is filed under, or empty    shown, searched
+#   2  glyph   a mark of the row's state, or empty        shown
+#   3  line    "[TMUX] <name>", or a walked directory     shown, searched, returned
+#   4  path    the directory the line stands for          kept for the picker's own use
+#
+# A filled slot carries its own trailing space, so an empty one leaves no gap and
+# gives a search nothing to find. A painted row opens its colour before the tag and
+# closes it after the line, so whatever fills the slots sits on the same
+# background; \033[K is what carries it past the text to the end of the row.
+FS=$'\037'
+
+row() { # <paint> <tag> <glyph> <line> <path>
+    local open="" close=""
+    [[ -n "$1" ]] && open="$1"$'\033[K' close=$'\033[m'
+    printf '%s%s%s%s%s%s%s%s%s\n' "$open" "$2" "$FS" "$3" "$FS" "$4" "$close" "$FS" "$5"
+}
+
+# The live sessions, the current one left out, in tmux's order. A subshell,
+# because reading a path rule moves the working directory.
+list_session_rows() (
+    current="" paint=""
     name_values=() name_colours=() path_values=() path_colours=()
 
-    load_colour_rules
+    has_colour_rules && load_colour_rules
     [[ -n "${TMUX}" ]] && current=$(tmux display-message -p '#S')
 
     while IFS=$'\t' read -r name path; do
         [[ "$name" == "$current" ]] && continue
 
         colour_of_session "$name" "$path"
-        if palette "$colour"; then
-            printf '%s\033[K[TMUX] %s\033[m\n' "$paint" "$name"
-        else
-            printf '[TMUX] %s\n' "$name"
-        fi
+        palette "$colour"
+        row "$paint" "" "" "[TMUX] $name" "$path"
     done < <(tmux list-sessions -F "#{session_name}"$'\t'"#{session_path}" 2>/dev/null)
 )
 
-list_sessions() {
-    if [[ -n "${TMUX}" ]]; then
-        current_session=$(tmux display-message -p '#S')
-        tmux list-sessions -F "[TMUX] #{session_name}" 2>/dev/null | grep -vFx "[TMUX] $current_session"
-    else
-        tmux list-sessions -F "[TMUX] #{session_name}" 2>/dev/null
-    fi
-}
-
 # utility function to find directories
 find_dirs() {
-    if has_colour_rules; then
-        list_painted_sessions
-    else
-        list_sessions
-    fi
+    list_session_rows
 
     # note: TS_SEARCH_PATHS is an array of paths to search for directories
     # if the path ends with :number, it will search for directories with a max depth of number ;)
@@ -530,7 +534,7 @@ find_dirs() {
     # sort -u covers the loop only, never the session list above: overlapping search
     # paths (~/ at depth 2 and ~/work:2 can both reach the same directory) would
     # otherwise offer it twice in the picker.
-    done | sort -u
+    done | sort -u | awk -v fs="$FS" '{ print fs fs $0 fs $0 }'
 }
 
 handle_session_cmd() {
@@ -614,28 +618,44 @@ else
     # The action re-invokes this script, so it needs its own path: $0 is absolute
     # when tmux's popup expands it, but bare when the caller found it on $PATH,
     # and `command -v` turns that into something runnable from any directory.
-    # fzf hands the action to `sh -c`, hence %q on the path; {} is quoted by fzf
-    # itself, which is what keeps candidates containing spaces intact.
+    # fzf hands the action to `sh -c`, hence %q on the path; the placeholder is
+    # quoted by fzf itself, which is what keeps candidates containing spaces
+    # intact. It names the row's line, the same text Enter hands back; the s keeps
+    # a name's own leading and trailing spaces, which fzf would otherwise trim.
     ts_self="${BASH_SOURCE[0]}"
     [[ "$ts_self" == */* ]] || ts_self="$(command -v -- "$ts_self" 2>/dev/null || printf '%s' "$ts_self")"
-    printf -v yank_bind 'ctrl-y:execute-silent(%q --yank {})+abort' "$ts_self"
+
+    # With --ansi fzf draws the escapes instead of showing them, and strips them
+    # from the line it hands back, to Enter and to the placeholder alike. fzf's
+    # own highlight colour would land on top of the palette's, where it can be
+    # unreadable, so the characters a query matched are underlined and bold
+    # instead: -1 is the line's own colours, and hl+ is the line under the cursor.
+    #
+    # Only when there are rules is fzf given the whole row, and told which fields
+    # it shows, searches and returns. Without them it is given the line alone and
+    # run exactly as it was before rules existed.
+    if has_colour_rules; then
+        line="{s3}"
+        rows=(cat)
+        fzf_rows=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold'
+            --delimiter "$FS" --with-nth 1,2,3 --nth 1,3 --accept-nth 3)
+    else
+        line="{}"
+        # Bytes, not characters: in a UTF-8 locale cut stops at the first name
+        # that is not valid UTF-8, and every line after it would be lost.
+        rows=(env LC_ALL=C cut -d "$FS" -f 3)
+        fzf_rows=()
+    fi
+    printf -v yank_bind 'ctrl-y:execute-silent(%q --yank %s)+abort' "$ts_self" "$line"
 
     # A footer, not a header: --header sits between the prompt and the first
     # result, which is exactly where the cursor starts, so it separates you from
     # the line you are about to act on. The footer is also the tell -- if a
     # submodule bump ever drops this feature, the missing row says so before a
     # keypress does.
-    fzf_options=(--footer 'ctrl-y  yank path' --bind "$yank_bind")
+    fzf_options=(--footer 'ctrl-y  yank path' --bind "$yank_bind" "${fzf_rows[@]}")
 
-    # With --ansi fzf draws the escapes instead of showing them, and strips them
-    # from the line it hands back, to Enter and to {} alike. fzf's own highlight
-    # colour would land on top of the palette's, where it can be unreadable, so the
-    # characters a query matched are underlined and bold instead: -1 is the line's
-    # own colours, and hl+ is the line under the cursor. Only when there are rules:
-    # without them the picker is run exactly as it was before rules existed.
-    has_colour_rules && fzf_options+=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold')
-
-    selected=$(find_dirs | fzf "${fzf_options[@]}")
+    selected=$(find_dirs | "${rows[@]}" | fzf "${fzf_options[@]}")
 fi
 
 if [[ -z $selected ]]; then
