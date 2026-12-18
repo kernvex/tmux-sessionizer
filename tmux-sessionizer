@@ -32,6 +32,10 @@ PANE_CACHE_FILE="$PANE_CACHE_DIR/panes.cache"
 # # A command that prints more rules, one per line, in the same format
 # TS_COLOUR_RULES_COMMAND="acme-colours --all"
 #
+# # Marks: a command answering `marks list` with "<N>\t<name>\t<dir>" lines and
+# # `marks get <N>` with "<name>\t<dir>". Unset, the picker has no marks.
+# TS_STORE_COMMAND='~/.local/bin/tmux-sessionizer-store'
+#
 # TS_LOG=file # will write logs to TS_LOG_FILE. The only other value is echo, which prints them to stdout
 # TS_LOG_FILE=<file> # will write logs to <file> Defaults to ~/.local/share/tmux-sessionizer/tmux-sessionizer.logs
 # ------------------------
@@ -70,6 +74,7 @@ yank_candidate=""
 preview_requested=""
 preview_line=""
 preview_path=""
+digit=""
 VERSION="0.1.0"
 
 while [[ "$#" -gt 0 ]]; do
@@ -90,6 +95,8 @@ while [[ "$#" -gt 0 ]]; do
         echo "                         a live session (\"[TMUX] <name>\") by its windows"
         echo "                         and panes, a directory by its git status or, when"
         echo "                         it is not a repo, by its contents."
+        echo "  --digit <1-9>          The picker's own: what a digit key does. Prints fzf"
+        echo "                         actions; jumps to that mark if the query is empty."
         exit 0
         ;;
     -s | --session)
@@ -129,6 +136,10 @@ while [[ "$#" -gt 0 ]]; do
         preview_path="$3"
         shift 2
         ;;
+    --digit)
+        digit="$2"
+        shift
+        ;;
     --vsplit)
         split_type="vsplit"
         ;;
@@ -151,7 +162,9 @@ done
 # a line per keypress. It reads and changes nothing, so it logs nothing.
 [[ -n "$preview_requested" ]] && TS_LOG=""
 
-log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
+# Not for a digit: its stdout is read by fzf as actions, and with TS_LOG=echo the
+# log is stdout too.
+[[ -n "$digit" ]] || log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
 
 # Validate split options are only used with session commands
 if [[ -n "$split_type" && -z "$session_idx" ]]; then
@@ -409,7 +422,11 @@ preview_directory() { # <dir>
 }
 
 handle_preview() { # <line> <path>
-    if [[ "$1" =~ ^\[TMUX\]\ (.+)$ ]]; then
+    # An inert row with no directory behind it (a header, an empty number) has
+    # nothing to describe.
+    if [[ -z "$1" && -z "$2" ]]; then
+        exit 0
+    elif [[ "$1" =~ ^\[TMUX\]\ (.+)$ ]]; then
         preview_session "${BASH_REMATCH[1]}"
     else
         preview_directory "${2:-$1}"
@@ -425,6 +442,61 @@ fi
 # Nor does describing one.
 if [[ -n "$preview_requested" ]]; then
     handle_preview "$preview_line" "$preview_path"
+fi
+
+# Marks live in a store outside this script, behind a command named in the config
+# (TS_STORE_COMMAND). Run as the colour rules command is, through eval, so that a
+# ~ in it is expanded here. No command, or one that fails, means no marks, and the
+# picker is drawn exactly as it was before marks existed.
+store() {
+    [[ -n "$TS_STORE_COMMAND" ]] || return 1
+    (eval "$TS_STORE_COMMAND"' "$@"') </dev/null 2>/dev/null
+}
+
+# The live session called exactly $1, by its directory: sets $live_path, or fails.
+# A scan, for the reason resolve_candidate gives.
+live_session_path() {
+    local name path
+    while IFS=$'\t' read -r name path; do
+        if [[ "$name" == "$1" ]]; then
+            live_path="$path"
+            return 0
+        fi
+    done < <(tmux list-sessions -F "#{session_name}"$'\t'"#{session_path}" 2>/dev/null)
+    return 1
+}
+
+same_dir() { [[ "${1%/}" == "${2%/}" ]]; }
+
+# A digit key in the picker. fzf runs this through `transform` and reads what it
+# prints as actions: `put` types the digit, `abort` closes the picker, nothing at
+# all leaves it as it was. So a digit is typed whenever there is a query, and on
+# an empty box whenever its number holds no mark (no marks at all included); with
+# a mark, the client goes there. The current session's own mark does nothing, as
+# Enter on its row does. The switch names the session exactly (=): a bare -t
+# would take a prefix, and a jump must never land on a lookalike.
+handle_digit() {
+    local n="$1" entry name dir current live_path
+
+    if [[ -n "$FZF_QUERY" ]] || ! entry=$(store marks get "$n") || [[ -z "$entry" ]]; then
+        echo put
+        exit 0
+    fi
+    name="${entry%%$'\t'*}" dir="${entry#*$'\t'}"
+
+    current=$(tmux display-message -p '#S' 2>/dev/null)
+    [[ "$name" == "$current" ]] && exit 0
+
+    if live_session_path "$name" && same_dir "$live_path" "$dir"; then
+        tmux switch-client -t "=$name" && echo abort
+    else
+        tmux display-message "mark $n: no session $name in $dir" 2>/dev/null
+    fi
+    exit 0
+}
+
+if [[ -n "$digit" ]]; then
+    handle_digit "$digit"
 fi
 
 sanity_check
@@ -575,24 +647,36 @@ colour_of_session() {
     done
 }
 
-# Every candidate the picker offers is a row of four fields, split by the unit
+# Every candidate the picker offers is a row of five fields, split by the unit
 # separator, a control character fzf draws as nothing:
 #
 #   1  tag     a name the row is filed under, or empty    shown, searched
 #   2  glyph   a mark of the row's state, or empty        shown
 #   3  line    "[TMUX] <name>", or a walked directory     shown, searched, returned
 #   4  path    the directory the line stands for          kept for the picker's own use
+#   5  place   a mark's number, or what an inert row      shown first, never searched
+#              says, or empty
 #
 # A filled slot carries its own trailing space, so an empty one leaves no gap and
 # gives a search nothing to find. A painted row opens its colour before the tag and
 # closes it after the line, so whatever fills the slots sits on the same
 # background; \033[K is what carries it past the text to the end of the row.
+#
+# The place comes last so that no field before it moves, and is shown first. It
+# ends with a separator of its own: fzf splits the shown line again, and a last
+# field with nothing after it would run into the tag and be searched with it.
+#
+# An INERT row is one with an empty line: the Marks header, an empty number, the
+# current session's mark, a mark whose session is not running. It is all place,
+# so a query never matches it and it is gone the moment one is typed, and Enter
+# on it does nothing.
 FS=$'\037'
+DIM=$'\033[2m' BOLD=$'\033[1m' PLAIN=$'\033[m'
 
-row() { # <paint> <tag> <glyph> <line> <path>
+row() { # <paint> <tag> <glyph> <line> <path> [place]
     local open="" close=""
     [[ -n "$1" ]] && open="$1"$'\033[K' close=$'\033[m'
-    printf '%s%s%s%s%s%s%s%s%s\n' "$open" "$2" "$FS" "$3" "$FS" "$4" "$close" "$FS" "$5"
+    printf '%s%s%s%s%s%s%s%s%s%s%s%s\n' "$open" "$2" "$FS" "$3" "$FS" "$4" "$close" "$FS" "$5" "$FS" "${6:-}" "$FS"
 }
 
 # The live sessions as "<name>\t<path>", oldest first. tmux lists them by name, so
@@ -612,22 +696,71 @@ live_sessions_by_age() {
         LC_ALL=C cut -f 3-
 }
 
-# The live sessions, the current one left out, oldest first. A subshell, because
-# reading a path rule moves the working directory.
+# Sets $marks to what the store lists, "<N>\t<name>\t<dir>" a line, by number.
+load_marks() {
+    marks=$(store marks list) || marks=""
+}
+
+# The live sessions, oldest first, after the marks. The marks come first, by
+# number, under a header that is there only when one is: an empty number between
+# two marks is drawn, so that every number stays where it is. A marked session is
+# listed only under its mark. The current session is left out, unless it holds a
+# mark: then it keeps its place, dimmed and inert, so that no number moves.
+#
+# A mark is a name AND a directory: a live session by that name working somewhere
+# else is not the one marked. A mark with no session to go to is shown inert and
+# dimmed by name alone, without the [TMUX] of a live one.
+#
+# A subshell, because reading a path rule moves the working directory.
 list_session_rows() (
     current="" paint=""
     name_values=() name_colours=() path_values=() path_colours=()
+    live_names=() live_paths=() taken=()
 
     has_colour_rules && load_colour_rules
     [[ -n "${TMUX}" ]] && current=$(tmux display-message -p '#S')
 
     while IFS=$'\t' read -r name path; do
-        [[ "$name" == "$current" ]] && continue
+        live_names+=("$name")
+        live_paths+=("$path")
+    done < <(live_sessions_by_age)
+
+    if [[ -n "$marks" ]]; then
+        row "" "" "" "" "" "${BOLD}Marks${PLAIN}"
+        next=1
+        while IFS=$'\t' read -r n name dir; do
+            for ((; next < n; next++)); do
+                row "" "" "" "" "" "${DIM}${next}${PLAIN}"
+            done
+            next=$((n + 1))
+
+            for ((i = 0; i < ${#live_names[@]}; i++)); do
+                [[ "${live_names[i]}" == "$name" ]] && same_dir "${live_paths[i]}" "$dir" && break
+            done
+            if ((i == ${#live_names[@]})); then
+                row "" "" "" "" "$dir" "${DIM}$n $name${PLAIN}"
+                continue
+            fi
+
+            taken[i]=1
+            if [[ "$name" == "$current" ]]; then
+                row "" "" "" "" "$dir" "${DIM}$n [TMUX] $name${PLAIN}"
+            else
+                colour_of_session "$name" "$dir"
+                palette "$colour"
+                row "$paint" "" "" "[TMUX] $name" "${live_paths[i]}" "$n "
+            fi
+        done <<<"$marks"
+    fi
+
+    for ((i = 0; i < ${#live_names[@]}; i++)); do
+        name="${live_names[i]}" path="${live_paths[i]}"
+        [[ -n "${taken[i]}" || "$name" == "$current" ]] && continue
 
         colour_of_session "$name" "$path"
         palette "$colour"
         row "$paint" "" "" "[TMUX] $name" "$path"
-    done < <(live_sessions_by_age)
+    done
 )
 
 # utility function to find directories
@@ -653,7 +786,7 @@ find_dirs() {
     # sort -u covers the loop only, never the session list above: overlapping search
     # paths (~/ at depth 2 and ~/work:2 can both reach the same directory) would
     # otherwise offer it twice in the picker.
-    done | sort -u | awk -v fs="$FS" '{ print fs fs $0 fs $0 }'
+    done | sort -u | awk -v fs="$FS" '{ print fs fs $0 fs $0 fs fs }'
 }
 
 handle_session_cmd() {
@@ -752,9 +885,16 @@ else
     # own highlight colour would land on top of the palette's, where it can be
     # unreadable, so the characters a query matched are underlined and bold
     # instead: -1 is the line's own colours, and hl+ is the line under the cursor.
-    # Only rules paint a row, so without them the list is drawn as it always was.
-    fzf_rows=(--delimiter "$FS" --with-nth 1,2,3 --nth 1,3 --accept-nth 3)
-    if has_colour_rules; then
+    # Only rules and marks paint a row, so without either the list is drawn as it
+    # always was.
+    #
+    # Enter on an inert row (see row) is ignored rather than accepted: accepting
+    # would hand back an empty line and close the picker on nothing. The test is a
+    # plain one, because fzf runs it with $SHELL, which may be fish.
+    load_marks
+    fzf_rows=(--delimiter "$FS" --with-nth 5,1,2,3 --nth 2,4 --accept-nth 3
+        --bind 'enter:transform:[ -n {s3} ] && echo accept || echo ignore')
+    if has_colour_rules || [[ -n "$marks" ]]; then
         fzf_rows+=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold')
     fi
     printf -v yank_bind 'ctrl-y:execute-silent(%q --yank {s3})+abort' "$ts_self"
@@ -774,7 +914,22 @@ else
     # submodule bump ever drops this feature, the missing row says so before a
     # keypress does. The preview is its own tell: a picker with no panel beside
     # it has lost the preview.
-    fzf_options=(--footer 'ctrl-y  yank path' --bind "$yank_bind" "${fzf_rows[@]}" "${fzf_preview[@]}")
+    footer='ctrl-y  yank path'
+
+    # A digit asks this script what to do, since only a jump needs the store and
+    # only an empty query makes it a jump (handle_digit). Bound only when there are
+    # marks: with none, digits are typed as they always were, without a process
+    # each. 0 is never a mark and is never bound.
+    digit_binds=()
+    if [[ -n "$marks" ]]; then
+        for d in 1 2 3 4 5 6 7 8 9; do
+            printf -v bind '%s:transform:%q --digit %s' "$d" "$ts_self" "$d"
+            digit_binds+=(--bind "$bind")
+        done
+        footer="$footer    1-9  jump to mark"
+    fi
+
+    fzf_options=(--footer "$footer" --bind "$yank_bind" "${fzf_rows[@]}" "${digit_binds[@]}" "${fzf_preview[@]}")
 
     selected=$(find_dirs | fzf "${fzf_options[@]}")
 fi

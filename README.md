@@ -106,6 +106,9 @@ Beside the list, the picker describes the candidate under the cursor:
 - a directory that is the top of a git repo: its branch and `git status --short`;
 - any other directory: what it holds.
 
+A mark whose session is not running is described by its directory; the `Marks`
+header and an empty number have nothing to describe, and the panel stays empty.
+
 The preview takes the right 45% of the picker, and moves below the list, at half
 its height, when that would leave it narrower than 40 columns.
 
@@ -118,6 +121,26 @@ The same description is available as a command, which is what the picker calls:
 ```bash
 tmux-sessionizer --preview "[TMUX] thing" ""
 tmux-sessionizer --preview "$HOME/projects/thing" "$HOME/projects/thing"
+```
+
+## Marks
+
+Marks give sessions numbers 1-9, as Harpoon does. Marked sessions are listed
+first, by number, under a `Marks` header that is there only when a mark is; an
+empty number between two marks is shown, so no number moves. A marked session is
+not listed again below. The current session, if it holds a mark, stays in its
+place, dimmed, and cannot be chosen.
+
+A digit pressed on an empty search box jumps to that mark. Once something is
+typed, a digit is typed like any other character, and so is a digit whose number
+holds no mark.
+
+The marks are kept by a separate store, named in the config. Unset, there are no
+marks and the picker is exactly as it was:
+
+```bash
+# Answers `marks list` with "<N>\t<name>\t<dir>" lines, and `marks get <N>`.
+TS_STORE_COMMAND='~/.local/bin/tmux-sessionizer-store'
 ```
 
 ## Session Commands
