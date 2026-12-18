@@ -77,6 +77,7 @@ preview_path=""
 digit=""
 revive_name=""
 revive_dir=""
+edit_marks=""
 VERSION="0.1.0"
 
 while [[ "$#" -gt 0 ]]; do
@@ -88,6 +89,8 @@ while [[ "$#" -gt 0 ]]; do
         echo "  -s, --session <name>   session command index."
         echo "  --vsplit               Create vertical split (horizontal layout) for session command"
         echo "  --hsplit               Create horizontal split (vertical layout) for session command"
+        echo "  --edit-marks           The picker's own: opens the marks file in \$EDITOR (nvim"
+        echo "                         if unset), then opens the picker again."
         echo "  --yank <candidate>     Copy a candidate's path to the clipboard and exit."
         echo "                         A candidate is a directory, or a live session as"
         echo "                         the picker lists it (\"[TMUX] <name>\"), which"
@@ -153,6 +156,9 @@ while [[ "$#" -gt 0 ]]; do
         ;;
     --hsplit)
         split_type="hsplit"
+        ;;
+    --edit-marks)
+        edit_marks=1
         ;;
     -v | --version)
         echo "tmux-sessionizer version $VERSION"
@@ -460,6 +466,29 @@ store() {
     [[ -n "$TS_STORE_COMMAND" ]] || return 1
     (eval "$TS_STORE_COMMAND"' "$@"') </dev/null 2>/dev/null
 }
+
+# ctrl-o in the picker: Harpoon's quick menu. The marks file is line N for mark
+# N, so moving a line renumbers its mark and emptying one leaves the number
+# empty; the store reads whatever is saved. fzf has become this, so the picker
+# is gone while the editor runs, and it is opened again afterwards, drawn from
+# the file as edited, in the same popup. It is opened with no arguments because
+# the picker only ever runs with none: a session command or a selection never
+# reaches fzf. The directory is made first, since a store with no marks yet may
+# never have written it. $EDITOR is split on blanks, so "code -w" works as well
+# as nvim.
+handle_edit_marks() {
+    local path editor
+    if path=$(store marks path) && [[ -n "$path" ]]; then
+        mkdir -p "$(dirname "$path")"
+        read -ra editor <<<"${EDITOR:-nvim}"
+        "${editor[@]}" "$path"
+    fi
+    exec "${BASH_SOURCE[0]}"
+}
+
+if [[ -n "$edit_marks" ]]; then
+    handle_edit_marks
+fi
 
 # The live session called exactly $1, by its directory: sets $live_path, or fails.
 # A scan, for the reason resolve_candidate gives.
@@ -975,7 +1004,26 @@ else
         footer="$footer    1-9  jump to mark"
     fi
 
-    fzf_options=(--footer "$footer" --bind "$yank_bind" "${fzf_rows[@]}" "${digit_binds[@]}" "${fzf_preview[@]}")
+    # ctrl-o opens the marks file in an editor (handle_edit_marks). Offered
+    # whenever there is a store, marks or not, since a mark can be written by
+    # hand. ctrl-o because fzf leaves it unbound, unlike ctrl-e (end of line)
+    # and ctrl-g (abort), and nothing between the keyboard and fzf takes it:
+    # WezTerm binds ctrl only with shift or cmd, and inside the popup tmux
+    # passes every key through.
+    #
+    # become, not execute+reload: whether there are marks decides the digit
+    # binds, the footer and the fzf flags above, which a reload of the rows
+    # could not change. So fzf becomes the edit, and the edit opens the picker
+    # again. The editor needs the terminal, which fzf's stdin and stdout are
+    # not: they are the list and the selection.
+    edit_bind=()
+    if marks_file=$(store marks path) && [[ -n "$marks_file" ]]; then
+        printf -v bind 'ctrl-o:become(%q --edit-marks </dev/tty >/dev/tty)' "$ts_self"
+        edit_bind=(--bind "$bind")
+        footer="$footer    ctrl-o  edit marks"
+    fi
+
+    fzf_options=(--footer "$footer" --bind "$yank_bind" "${fzf_rows[@]}" "${digit_binds[@]}" "${edit_bind[@]}" "${fzf_preview[@]}")
 
     selected=$(find_dirs | fzf "${fzf_options[@]}")
 fi
