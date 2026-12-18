@@ -79,6 +79,7 @@ revive_name=""
 revive_dir=""
 edit_marks=""
 refresh_dir=""
+refresh_line=""
 live_dir=""
 VERSION="0.1.0"
 
@@ -106,7 +107,7 @@ while [[ "$#" -gt 0 ]]; do
         echo "                         actions; jumps to that mark if the query is empty."
         echo "  --revive <name> <dir>  The picker's own: Enter on an entry whose session is"
         echo "                         gone. Prints fzf actions; reopens it, or says why not."
-        echo "  --refresh <dir>        The picker's own: what its clock does once a second."
+        echo "  --refresh <dir> <line> The picker's own: what its clock does once a second."
         echo "                         Prints fzf actions; reloads the list if it changed."
         exit 0
         ;;
@@ -156,8 +157,9 @@ while [[ "$#" -gt 0 ]]; do
         shift 2
         ;;
     --refresh)
-        refresh_dir="$2"
-        shift
+        # Always two values, as the picker passes them; the line may be empty.
+        refresh_dir="$2" refresh_line="$3"
+        shift 2
         ;;
     --vsplit)
         split_type="vsplit"
@@ -1051,23 +1053,29 @@ walk_dirs() {
 # rows last shown, `list` the two together, the list fzf reloads.
 #
 # The rows are made again and compared with the last shown. Only a change
-# reloads the list, so a quiet second costs fzf nothing; the preview is redrawn
-# every time, since a pane's state, or a directory's status, can change with
-# no row changing. A reload keeps the query, and track-current keeps the cursor
+# reloads the list, so a quiet second costs fzf nothing. A session's preview is
+# redrawn every time, since a pane's state can change with no row changing; a
+# directory's is not: redrawing cancels a preview still being made, and git
+# status in a large repo can take longer than a second, so it would never be
+# drawn at all. <line> is the row under the cursor. A reload keeps the query, and track-current keeps the cursor
 # on its row: the picker's --id-nth names a row by its line, path and place,
 # never by its mark, which is what changes. The tracking is dropped again once
 # the list is in (load), so that typing still moves the cursor as it would.
 #
 # Until the walk is complete there is nothing to reload: the list is still
-# arriving, and a reload now would cut it short.
+# arriving, and a reload now would cut it short. Nor while someone is typing or
+# moving the cursor (fzf's FZF_IDLE_TIME_MS, under 700): while fzf looks for the
+# tracked row it takes no input, and a key pressed then is lost. The change is
+# not marked as shown, so the first tick after a pause reloads it.
 #
 # A tick that outlives the next does no harm: each writes its own files and
 # moves them into place whole, and fzf reloads whichever list was last put
 # there.
-handle_refresh() { # <dir>
-    local dir="$1" next
-    printf 'refresh-preview'
-    if [[ -f "$dir/walked" ]] && next=$(mktemp "$dir/next.XXXXXX" 2>/dev/null); then
+handle_refresh() { # <dir> <line>
+    local dir="$1" next actions=()
+    [[ "$2" =~ ^\[TMUX\]\  ]] && actions+=(refresh-preview)
+    if [[ -f "$dir/walked" ]] && ((${FZF_IDLE_TIME_MS:-700} >= 700)) &&
+        next=$(mktemp "$dir/next.XXXXXX" 2>/dev/null); then
         load_marks
         list_session_rows > "$next"
         if cmp -s "$next" "$dir/sessions"; then
@@ -1075,17 +1083,18 @@ handle_refresh() { # <dir>
         else
             cat "$next" "$dir/walked" > "$next.list" && mv "$next.list" "$dir/list" &&
                 mv "$next" "$dir/sessions" &&
-                printf '+track-current+reload-sync:cat %q' "$dir/list"
+                actions+=(track-current "reload-sync:$(printf 'cat %q' "$dir/list")")
             rm -f "$next" "$next.list"
         fi
     fi
-    printf '\n'
+    # Joined by +; the reload comes last, since its argument runs to the end.
+    (IFS=+; printf '%s\n' "${actions[*]}")
     exit 0
 }
 
 if [[ -n "$refresh_dir" ]]; then
     live_dir="$refresh_dir"
-    handle_refresh "$refresh_dir"
+    handle_refresh "$refresh_dir" "$refresh_line"
 fi
 
 handle_session_cmd() {
@@ -1271,7 +1280,7 @@ else
         trap 'rm -rf -- "$live_dir"' EXIT
         trap 'exit 129' HUP
         trap 'exit 143' TERM
-        printf -v refresh_bind 'every(1):bg-transform:%q --refresh %q' "$ts_self" "$live_dir"
+        printf -v refresh_bind 'every(1):bg-transform:%q --refresh %q {s3}' "$ts_self" "$live_dir"
         fzf_options+=(--id-nth 3,4,5 --bind "$refresh_bind" --bind 'load:untrack-current')
     else
         live_dir=""
