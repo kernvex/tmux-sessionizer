@@ -357,8 +357,93 @@ handle_yank() {
 # this script run again with the row's line and path, so that the code that
 # knows what a line means is the code that describes it.
 
+# Conversation state (the dotfiles' ADR 0016). Claude Code's hooks stamp each pane they run in
+# with what its conversation is doing (claude-tmux-state in the dotfiles):
+# @claude_state is permission, question, your-turn or working, and
+# @claude_subagents the number of subagents still running. A stamp outlives a
+# Claude that was killed, so it counts only while the pane's foreground command
+# is Claude's, which is a version number: the test tmux.conf's window pills
+# make. A bare `claude` (a shell wrapper's name) is not taken for it.
+#
+# The tmux format for one pane's state and subagent count, guard included.
+STATE_FORMAT='#{?#{m:[0-9]*,#{pane_current_command}},#{@claude_state},}'
+COUNT_FORMAT='#{?#{m:[0-9]*,#{pane_current_command}},#{@claude_subagents},}'
+
+# A window shows its most urgent pane's state, and a session its most urgent
+# window's: needs permission, then question, then your turn, then working. The
+# count beside the winner is the subagents of every pane that shares its state.
+#
+# Folds one pane into the state being rolled up in $up_state and $up_count; set
+# both empty to start a new one.
+state_rank() { # <state>  -> $rank
+    case "$1" in
+    permission) rank=4 ;;
+    question)   rank=3 ;;
+    your-turn)  rank=2 ;;
+    working)    rank=1 ;;
+    *)          rank=0 ;;
+    esac
+}
+fold_state() { # <state> <count>
+    local mine count=0
+    [[ "$2" =~ ^[0-9]+$ ]] && count=$2
+    state_rank "$1"; mine=$rank
+    state_rank "$up_state"
+    if ((mine > rank)); then
+        up_state=$1 up_count=$count
+    elif ((mine == rank && mine > 0)); then
+        up_count=$((${up_count:-0} + count))
+    fi
+}
+
+# Sets $glyph to a state's mark, and $glyph_width to the columns it takes: ! needs
+# permission, ? question, ● your turn, ◐ working, with the running subagents
+# beside the last two (they run in the background, so your turn with subagents
+# still at work is the common case). Each in its own colour, drawn as foreground
+# only, so a colour rule's background runs on under it; <after> is put back once
+# the mark is drawn, the line's own colours, never a reset.
+#
+# The shades are the one place outside the palette (below) that colour is spelled
+# in codes. <tone> is what the mark is drawn on: plain, the terminal's own dark
+# background; light or dark, a painted row's, as the palette says, where a shade
+# that reads on the terminal's background would sink into the paint (a red ! on a
+# red row). All are 256-colour cube indexes, like the palette's foregrounds, so
+# none of them turns into another under the terminal's theme: its own bright blue
+# reads as grey (the dotfiles' ADR 0014). Any change to them is to be looked at,
+# on a rendered sample of every state on every paint, not merely reviewed.
+state_glyph() { # <state> <count> <tone> <after>
+    local mark shade
+    case "$1" in
+    permission) mark='!' ;;
+    question)   mark='?' ;;
+    your-turn)  mark='●' ;;
+    working)    mark='◐' ;;
+    *)          glyph="" glyph_width=0; return ;;
+    esac
+    glyph_width=1
+    if [[ "$1" == your-turn || "$1" == working ]] && [[ "$2" =~ ^[1-9][0-9]*$ ]]; then
+        mark+=$2
+        glyph_width=$((1 + ${#2}))
+    fi
+    case "$3:$1" in
+    light:permission) shade=$'\033[38;5;124m' ;;
+    light:question)   shade=$'\033[38;5;94m' ;;
+    light:your-turn)  shade=$'\033[38;5;22m' ;;
+    light:working)    shade=$'\033[38;5;19m' ;;
+    dark:permission)  shade=$'\033[38;5;217m' ;;
+    dark:question)    shade=$'\033[38;5;228m' ;;
+    dark:your-turn)   shade=$'\033[38;5;157m' ;;
+    dark:working)     shade=$'\033[38;5;153m' ;;
+    *:permission)     shade=$'\033[38;5;203m' ;;
+    *:question)       shade=$'\033[38;5;221m' ;;
+    *:your-turn)      shade=$'\033[38;5;114m' ;;
+    *:working)        shade=$'\033[38;5;75m' ;;
+    esac
+    glyph="$shade$mark$4"
+}
+
 # One line of the preview. The slot is the column left for a mark of the line's
-# state; it is empty for now, and a filled one carries its own trailing space.
+# state; a filled one carries its own trailing space.
 preview_print() { # <slot> <text>
     printf '%s%s\n' "$1" "$2"
 }
@@ -377,26 +462,52 @@ preview_command() {
 # of its panes. One list-panes call gives every pane of every window, in order,
 # split by the unit separator, which no window name will hold. The = makes the
 # name exact; without it tmux would take a prefix of another.
+#
+# Each line leads with its state: a window's line with its most urgent pane's, a
+# pane's line with its own. The marks share one column, as wide as the widest, so
+# the indexes and the tree beneath them stay lined up; with no state anywhere in
+# the session there is no column at all. Since a window's state is known only
+# once all its panes are read, the lines are kept until the end.
 preview_session() { # <name>
-    local idx name count pane cmd branch
-    local sep=$'\037' last="" seen=0
+    local idx name count pane cmd state agents branch
+    local sep=$'\037' last="" seen=0 at i width=0
+    local texts=() states=() counts=()
 
-    while IFS="$sep" read -r idx name count pane cmd; do
+    while IFS="$sep" read -r idx name count pane cmd state agents; do
         if [[ "$idx" != "$last" ]]; then
-            preview_print "" "$(printf '%2s  %s' "$idx" "$name")"
+            at=${#texts[@]}
+            texts+=("$(printf '%2s  %s' "$idx" "$name")")
+            states+=("") counts+=("")
             last="$idx"
             seen=0
         fi
+        up_state=${states[at]} up_count=${counts[at]}
+        fold_state "$state" "$agents"
+        states[at]=$up_state counts[at]=$up_count
         [[ "$count" -gt 1 ]] || continue
 
         seen=$((seen + 1))
         if [[ "$seen" -eq "$count" ]]; then branch="└"; else branch="├"; fi
-        preview_print "" "$(printf '    %s %s  %s' "$branch" "$pane" "$(preview_command "$cmd")")"
+        texts+=("$(printf '    %s %s  %s' "$branch" "$pane" "$(preview_command "$cmd")")")
+        states+=("$state") counts+=("$agents")
     done < <(tmux list-panes -s -t "=$1" \
-        -F "#{window_index}$sep#{window_name}$sep#{window_panes}$sep#{pane_index}$sep#{pane_current_command}" 2>/dev/null)
+        -F "#{window_index}$sep#{window_name}$sep#{window_panes}$sep#{pane_index}$sep#{pane_current_command}$sep$STATE_FORMAT$sep$COUNT_FORMAT" 2>/dev/null)
 
     # Nothing at all: the session went between the list being drawn and now.
-    [[ -n "$last" ]] || preview_print "" "no session named $1"
+    if [[ -z "$last" ]]; then
+        preview_print "" "no session named $1"
+        return
+    fi
+
+    for ((i = 0; i < ${#texts[@]}; i++)); do
+        state_glyph "${states[i]}" "${counts[i]}" plain ""
+        ((glyph_width > width)) && width=$glyph_width
+    done
+    for ((i = 0; i < ${#texts[@]}; i++)); do
+        state_glyph "${states[i]}" "${counts[i]}" plain $'\033[39m'
+        ((width == 0)) || glyph+=$(printf '%*s' $((width - glyph_width + 1)) '')
+        preview_print "$glyph" "${texts[i]}"
+    done
 }
 
 # A walked directory. A repo is a directory that is the top of a git work tree;
@@ -513,25 +624,29 @@ if [[ ${#TS_EXTRA_SEARCH_PATHS[@]} -gt 0 ]]; then
 fi
 
 # The palette: one name, the background it stands for, and a foreground picked to
-# be read on it. This is the only place a colour is spelled in codes. The eight
+# be read on it. Besides the state marks' shades (state_glyph, above, which the
+# preview needs before this is defined), it is the only place a colour is spelled
+# in codes. The eight
 # names follow the terminal's own theme; orange has no such slot, so it is an
 # index into the 256-colour cube. The foregrounds are cube indexes too (16 black,
 # 231 white), because fzf draws the line under the cursor in bold, and terminals
 # commonly turn bold theme-black into grey.
 #
-# Sets $paint, or fails on a name that is not in it.
+# Sets $paint, and $tone to what a state's mark is drawn on (state_glyph): light
+# for a background read with black, dark for one read with white, plain for no
+# paint at all. Fails on a name that is not in it.
 palette() {
     case "$1" in
-    black)   paint=$'\033[40;38;5;231m' ;;
-    red)     paint=$'\033[41;38;5;231m' ;;
-    green)   paint=$'\033[42;38;5;16m' ;;
-    yellow)  paint=$'\033[43;38;5;16m' ;;
-    blue)    paint=$'\033[44;38;5;231m' ;;
-    magenta) paint=$'\033[45;38;5;231m' ;;
-    cyan)    paint=$'\033[46;38;5;16m' ;;
-    white)   paint=$'\033[47;38;5;16m' ;;
-    orange)  paint=$'\033[48;5;208;38;5;16m' ;;
-    *)       paint=""; return 1 ;;
+    black)   paint=$'\033[40;38;5;231m' tone=dark ;;
+    red)     paint=$'\033[41;38;5;231m' tone=dark ;;
+    green)   paint=$'\033[42;38;5;16m' tone=light ;;
+    yellow)  paint=$'\033[43;38;5;16m' tone=light ;;
+    blue)    paint=$'\033[44;38;5;231m' tone=dark ;;
+    magenta) paint=$'\033[45;38;5;231m' tone=dark ;;
+    cyan)    paint=$'\033[46;38;5;16m' tone=light ;;
+    white)   paint=$'\033[47;38;5;16m' tone=light ;;
+    orange)  paint=$'\033[48;5;208;38;5;16m' tone=light ;;
+    *)       paint="" tone=plain; return 1 ;;
     esac
 }
 
@@ -696,6 +811,36 @@ live_sessions_by_age() {
         LC_ALL=C cut -f 3-
 }
 
+# Every live session's state, rolled up over all its panes (fold_state), in three
+# arrays read by session_glyph. One tmux call for the lot: list-panes -a gives
+# each session's panes together.
+load_session_states() {
+    local name state agents last=""
+    state_names=() state_values=() state_counts=()
+    while IFS="$FS" read -r name state agents; do
+        if [[ "$name" != "$last" ]]; then
+            [[ -n "$last" ]] && state_names+=("$last") state_values+=("$up_state") state_counts+=("$up_count")
+            last=$name up_state="" up_count=""
+        fi
+        fold_state "$state" "$agents"
+    done < <(tmux list-panes -a -F "#{session_name}$FS$STATE_FORMAT$FS$COUNT_FORMAT" 2>/dev/null)
+    [[ -n "$last" ]] && state_names+=("$last") state_values+=("$up_state") state_counts+=("$up_count")
+}
+
+# Sets $glyph to what fills a session row's glyph slot: its state's mark, drawn
+# on the row's $tone and followed by the row's own colours, and a space; or
+# nothing.
+session_glyph() { # <name>
+    local i
+    glyph=""
+    for ((i = 0; i < ${#state_names[@]}; i++)); do
+        [[ "${state_names[i]}" == "$1" ]] || continue
+        state_glyph "${state_values[i]}" "${state_counts[i]}" "$tone" "${paint:-$'\033[39m'}"
+        [[ -n "$glyph" ]] && glyph+=" "
+        return
+    done
+}
+
 # Sets $marks to what the store lists, "<N>\t<name>\t<dir>" a line, by number.
 load_marks() {
     marks=$(store marks list) || marks=""
@@ -719,6 +864,7 @@ list_session_rows() (
 
     has_colour_rules && load_colour_rules
     [[ -n "${TMUX}" ]] && current=$(tmux display-message -p '#S')
+    load_session_states
 
     while IFS=$'\t' read -r name path; do
         live_names+=("$name")
@@ -748,7 +894,8 @@ list_session_rows() (
             else
                 colour_of_session "$name" "$dir"
                 palette "$colour"
-                row "$paint" "" "" "[TMUX] $name" "${live_paths[i]}" "$n "
+                session_glyph "$name"
+                row "$paint" "" "$glyph" "[TMUX] $name" "${live_paths[i]}" "$n "
             fi
         done <<<"$marks"
     fi
@@ -759,7 +906,8 @@ list_session_rows() (
 
         colour_of_session "$name" "$path"
         palette "$colour"
-        row "$paint" "" "" "[TMUX] $name" "$path"
+        session_glyph "$name"
+        row "$paint" "" "$glyph" "[TMUX] $name" "$path"
     done
 )
 
@@ -881,21 +1029,25 @@ else
     # returns; the preview reads the row's path, which is never shown.
     #
     # With --ansi fzf draws the escapes instead of showing them, and strips them
-    # from the line it hands back, to Enter and to the placeholder alike. fzf's
-    # own highlight colour would land on top of the palette's, where it can be
-    # unreadable, so the characters a query matched are underlined and bold
+    # from the line it hands back, to Enter and to the placeholder alike. It is
+    # always on: a conversation's state is drawn in colour on any row, rules or
+    # not, and may appear while the picker is open. Without escapes in a row it
+    # changes nothing.
+    #
+    # fzf's own highlight colour would land on top of the palette's, where it can
+    # be unreadable, so the characters a query matched are underlined and bold
     # instead: -1 is the line's own colours, and hl+ is the line under the cursor.
-    # Only rules and marks paint a row, so without either the list is drawn as it
-    # always was.
+    # Only rules and marks paint a row, so without either the highlight is fzf's
+    # own, as it always was.
     #
     # Enter on an inert row (see row) is ignored rather than accepted: accepting
     # would hand back an empty line and close the picker on nothing. The test is a
     # plain one, because fzf runs it with $SHELL, which may be fish.
     load_marks
-    fzf_rows=(--delimiter "$FS" --with-nth 5,1,2,3 --nth 2,4 --accept-nth 3
+    fzf_rows=(--delimiter "$FS" --with-nth 5,1,2,3 --nth 2,4 --accept-nth 3 --ansi
         --bind 'enter:transform:[ -n {s3} ] && echo accept || echo ignore')
     if has_colour_rules || [[ -n "$marks" ]]; then
-        fzf_rows+=(--ansi --color 'hl:-1:underline:bold,hl+:-1:underline:bold')
+        fzf_rows+=(--color 'hl:-1:underline:bold,hl+:-1:underline:bold')
     fi
     printf -v yank_bind 'ctrl-y:execute-silent(%q --yank {s3})+abort' "$ts_self"
 
