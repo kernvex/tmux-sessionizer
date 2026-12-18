@@ -78,6 +78,8 @@ digit=""
 revive_name=""
 revive_dir=""
 edit_marks=""
+refresh_dir=""
+live_dir=""
 VERSION="0.1.0"
 
 while [[ "$#" -gt 0 ]]; do
@@ -104,6 +106,8 @@ while [[ "$#" -gt 0 ]]; do
         echo "                         actions; jumps to that mark if the query is empty."
         echo "  --revive <name> <dir>  The picker's own: Enter on an entry whose session is"
         echo "                         gone. Prints fzf actions; reopens it, or says why not."
+        echo "  --refresh <dir>        The picker's own: what its clock does once a second."
+        echo "                         Prints fzf actions; reloads the list if it changed."
         exit 0
         ;;
     -s | --session)
@@ -151,6 +155,10 @@ while [[ "$#" -gt 0 ]]; do
         revive_name="$2" revive_dir="$3"
         shift 2
         ;;
+    --refresh)
+        refresh_dir="$2"
+        shift
+        ;;
     --vsplit)
         split_type="vsplit"
         ;;
@@ -175,6 +183,9 @@ done
 # a log kept on screen would be drawn into it, and one kept in a file would gain
 # a line per keypress. It reads and changes nothing, so it logs nothing.
 [[ -n "$preview_requested" ]] && TS_LOG=""
+# Nor does the refresh, for both reasons: it runs once a second, and fzf reads
+# its stdout as actions.
+[[ -n "$refresh_dir" ]] && TS_LOG=""
 
 # Not for a digit or a revival: their stdout is read by fzf as actions, and with
 # TS_LOG=echo the log is stdout too.
@@ -775,9 +786,16 @@ load_colour_rules() {
     local rule line said
     local printed=()
 
+    # An open picker asks once: what the command said when the list was first
+    # drawn is kept beside it (live_dir, below) and read back on every refresh,
+    # which would otherwise give it up to two seconds of every one.
+    if [[ -n "$live_dir" && -f "$live_dir/rules" ]]; then
+        while IFS= read -r line; do
+            printed+=("$line")
+        done < "$live_dir/rules"
     # Run before any rule is read, while this is still the directory the picker
     # was opened in: reading a path rule moves it.
-    if [[ -n "$TS_COLOUR_RULES_COMMAND" ]]; then
+    elif [[ -n "$TS_COLOUR_RULES_COMMAND" ]]; then
         # Judged by the read's own status first: one that timed out may have kept
         # what it got so far.
         if ! IFS= read -r -d '' -t 2 said \
@@ -790,6 +808,9 @@ load_colour_rules() {
                 printed+=("$line")
             done < <(printf '%s\n' "${said%$'\n'*}")
         fi
+        # Kept even when it failed, as nothing: one that failed once is not
+        # given two seconds more every second.
+        [[ -n "$live_dir" ]] && printf '%s\n' "${printed[@]}" > "$live_dir/rules"
     fi
 
     for rule in "${TS_COLOUR_RULES[@]}" "${printed[@]}"; do
@@ -982,9 +1003,23 @@ list_session_rows() (
 )
 
 # utility function to find directories
+#
+# With a live refresh (handle_refresh), each part is kept as it goes by: the
+# session rows to compare the next ones with, and the walk, which is not made
+# again. The walk is kept under another name until it is complete, so that a
+# refresh finding `walked` can count on it being whole.
 find_dirs() {
-    list_session_rows
+    list_session_rows | keep sessions
+    walk_dirs | keep walking
+    [[ -z "$live_dir" ]] || mv "$live_dir/walking" "$live_dir/walked"
+}
 
+keep() { # <name>
+    if [[ -n "$live_dir" ]]; then tee "$live_dir/$1"; else cat; fi
+}
+
+# The walked directories, as rows.
+walk_dirs() {
     # note: TS_SEARCH_PATHS is an array of paths to search for directories
     # if the path ends with :number, it will search for directories with a max depth of number ;)
     # if there is no number, it will search for directories with a max depth defined by TS_MAX_DEPTH or 1 if not set
@@ -1006,6 +1041,52 @@ find_dirs() {
     # otherwise offer it twice in the picker.
     done | sort -u | awk -v fs="$FS" '{ print fs fs $0 fs $0 fs fs fs }'
 }
+
+# Live refresh. While the picker is open its clock runs this once a second, in
+# the background (fzf's every and bg-transform), and fzf does what it prints.
+# What a conversation is doing changes by the second, and the rows show it; the
+# directories do not, and walking them is the one slow part of the list, so
+# they are walked once, as the picker opens, and kept for its lifetime in
+# <dir>: `walked` holds them once the walk is complete, `sessions` the session
+# rows last shown, `list` the two together, the list fzf reloads.
+#
+# The rows are made again and compared with the last shown. Only a change
+# reloads the list, so a quiet second costs fzf nothing; the preview is redrawn
+# every time, since a pane's state, or a directory's status, can change with
+# no row changing. A reload keeps the query, and track-current keeps the cursor
+# on its row: the picker's --id-nth names a row by its line, path and place,
+# never by its mark, which is what changes. The tracking is dropped again once
+# the list is in (load), so that typing still moves the cursor as it would.
+#
+# Until the walk is complete there is nothing to reload: the list is still
+# arriving, and a reload now would cut it short.
+#
+# A tick that outlives the next does no harm: each writes its own files and
+# moves them into place whole, and fzf reloads whichever list was last put
+# there.
+handle_refresh() { # <dir>
+    local dir="$1" next
+    printf 'refresh-preview'
+    if [[ -f "$dir/walked" ]] && next=$(mktemp "$dir/next.XXXXXX" 2>/dev/null); then
+        load_marks
+        list_session_rows > "$next"
+        if cmp -s "$next" "$dir/sessions"; then
+            rm -f "$next"
+        else
+            cat "$next" "$dir/walked" > "$next.list" && mv "$next.list" "$dir/list" &&
+                mv "$next" "$dir/sessions" &&
+                printf '+track-current+reload-sync:cat %q' "$dir/list"
+            rm -f "$next" "$next.list"
+        fi
+    fi
+    printf '\n'
+    exit 0
+}
+
+if [[ -n "$refresh_dir" ]]; then
+    live_dir="$refresh_dir"
+    handle_refresh "$refresh_dir"
+fi
 
 handle_session_cmd() {
     log "executing session command $session_cmd with index $session_idx split_type=$split_type"
@@ -1168,14 +1249,33 @@ else
     # could not change. So fzf becomes the edit, and the edit opens the picker
     # again. The editor needs the terminal, which fzf's stdin and stdout are
     # not: they are the list and the selection.
+    #
+    # bg-cancel first: become replaces fzf without its usual goodbye, and a
+    # refresh still running (handle_refresh) would outlive the picker.
     edit_bind=()
     if marks_file=$(store marks path) && [[ -n "$marks_file" ]]; then
-        printf -v bind 'ctrl-o:become(%q --edit-marks </dev/tty >/dev/tty)' "$ts_self"
+        printf -v bind 'ctrl-o:bg-cancel+become(%q --edit-marks </dev/tty >/dev/tty)' "$ts_self"
         edit_bind=(--bind "$bind")
         footer="$footer    ctrl-o  edit marks"
     fi
 
     fzf_options=(--footer "$footer" --bind "$yank_bind" "${fzf_rows[@]}" "${digit_binds[@]}" "${edit_bind[@]}" "${fzf_preview[@]}")
+
+    # Live refresh (handle_refresh): fzf's own clock, once a second, so nothing
+    # runs beside the picker that could outlive it. fzf ends a refresh still
+    # running when it exits, ctrl-o's become cancels one first, and the
+    # directory the list is kept in goes with this script, however it ends. A
+    # picker that cannot have one is drawn as it always was, once.
+    tmp_root="${TMPDIR:-/tmp}"
+    if live_dir=$(mktemp -d "${tmp_root%/}/tmux-sessionizer.XXXXXX" 2>/dev/null); then
+        trap 'rm -rf -- "$live_dir"' EXIT
+        trap 'exit 129' HUP
+        trap 'exit 143' TERM
+        printf -v refresh_bind 'every(1):bg-transform:%q --refresh %q' "$ts_self" "$live_dir"
+        fzf_options+=(--id-nth 3,4,5 --bind "$refresh_bind" --bind 'load:untrack-current')
+    else
+        live_dir=""
+    fi
 
     selected=$(find_dirs | fzf "${fzf_options[@]}")
 fi
