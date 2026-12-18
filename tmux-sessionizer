@@ -79,6 +79,11 @@ digit=""
 revive_name=""
 revive_dir=""
 edit_marks=""
+tab_way=""
+tab_line=""
+tab_entry=""
+group_key_rows=""
+group_rows=""
 refresh_dir=""
 refresh_line=""
 live_dir=""
@@ -110,6 +115,14 @@ while [[ "$#" -gt 0 ]]; do
         echo "                         gone. Prints fzf actions; reopens it, or says why not."
         echo "  --refresh <dir> <line> The picker's own: what its clock does once a second."
         echo "                         Prints fzf actions; reloads the list if it changed."
+        echo "  --tab <up|down> <line> <entry>"
+        echo "                         The picker's own: what Tab and Shift-Tab do. Prints"
+        echo "                         fzf actions; selects the row only if it is a session."
+        echo "  --group-key <file>     The picker's own: what ctrl-t does, given fzf's file of"
+        echo "                         the selected rows. Prints fzf actions; opens the"
+        echo "                         groups chooser for their sessions, or says why not."
+        echo "  --group <file>         The picker's own: the groups chooser for the sessions"
+        echo "                         in fzf's file of rows, on the terminal. Removes the file."
         exit 0
         ;;
     -s | --session)
@@ -171,6 +184,18 @@ while [[ "$#" -gt 0 ]]; do
     --edit-marks)
         edit_marks=1
         ;;
+    --tab)
+        tab_way="$2" tab_line="$3" tab_entry="$4"
+        shift 3
+        ;;
+    --group-key)
+        group_key_rows="$2"
+        shift
+        ;;
+    --group)
+        group_rows="$2"
+        shift
+        ;;
     -v | --version)
         echo "tmux-sessionizer version $VERSION"
         exit 0
@@ -190,9 +215,9 @@ done
 # its stdout as actions.
 [[ -n "$refresh_dir" ]] && TS_LOG=""
 
-# Not for a digit or a revival: their stdout is read by fzf as actions, and with
-# TS_LOG=echo the log is stdout too.
-[[ -n "$digit$revive_name" ]] || log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
+# Not for a digit, a revival, Tab or ctrl-t: their stdout is read by fzf as
+# actions, and with TS_LOG=echo the log is stdout too.
+[[ -n "$digit$revive_name$tab_way$group_key_rows" ]] || log "tmux-sessionizer($VERSION): idx=$session_idx cmd=$session_cmd user_selected=$user_selected split_type=$split_type yank=$yank_candidate log=$TS_LOG log_file=$TS_LOG_FILE"
 
 # Validate split options are only used with session commands
 if [[ -n "$split_type" && -z "$session_idx" ]]; then
@@ -686,6 +711,91 @@ if [[ -n "$digit" ]]; then
 fi
 if [[ -n "$revive_name" ]]; then
     revive "$revive_name" "$revive_dir"
+fi
+
+# Grouping several sessions at once: Tab selects rows, ctrl-t hands them to the
+# groups chooser, the one `prefix G` opens on the current session.
+#
+# Only a session can join a group, live or gone: a group's member is an entry,
+# a name and a directory, and a row whose session is gone is one. A walked
+# directory is not (it has no session, so no name yet), nor is an inert row (a
+# header, an empty number, the current session's mark, which prefix G is for).
+# Sets $entry_name and $entry_dir for a row that stands for a session, or fails.
+# A live row's line is "[TMUX] <name>"; a gone one's name is its entry, never
+# its line, which may say "(missing)".
+session_entry() { # <line> <path> <entry>
+    entry_dir="$2"
+    if [[ -n "$3" ]]; then
+        entry_name="$3"
+    elif [[ "$1" =~ ^\[TMUX\]\ (.+)$ ]]; then
+        entry_name="${BASH_REMATCH[1]}"
+    else
+        return 1
+    fi
+    [[ -n "$entry_dir" ]]
+}
+
+# The entries in a file of whole rows, as fzf writes one for {+f} (escapes
+# already stripped), into $entries as name, dir, name, dir... Rows that are not
+# sessions are passed over. The fields are split as row (below) joins them.
+read_entries() { # <file>
+    local tag glyph line path place entry
+    entries=()
+    while IFS=$'\037' read -r tag glyph line path place entry _; do
+        session_entry "$line" "$path" "$entry" && entries+=("$entry_name" "$entry_dir")
+    done <"$1"
+}
+
+# Tab and Shift-Tab: fzf's own toggle and move, on a session's row. On any other
+# row the cursor moves on without selecting it, so Tab down a list never picks
+# up a header or a directory that ctrl-t would only have to pass over.
+handle_tab() { # <up|down> <line> <entry>
+    if [[ -n "$3" || "$2" == "[TMUX] "* ]]; then
+        echo "toggle+$1"
+    else
+        echo "$1"
+    fi
+    exit 0
+}
+
+# ctrl-t: the selected rows, or the row under the cursor when none is selected
+# ({+f} is that row then), go to the chooser. fzf becomes it, with the terminal,
+# as ctrl-o becomes the editor; bg-cancel first, for the reason ctrl-o gives. A
+# become cannot be taken back, so this looks first: with no session among the
+# rows it says so and leaves the picker as it was, query and selection too.
+# The file named in the become is a new one fzf writes then, not this one,
+# which fzf removes as soon as this has answered.
+handle_group_key() { # <file>
+    read_entries "$1"
+    if ((${#entries[@]} == 0)); then
+        tmux display-message "nothing to group: ctrl-t groups the sessions picked with Tab, or the one under the cursor" 2>/dev/null
+        exit 0
+    fi
+    printf 'bg-cancel+become(%q --group {+f} </dev/tty >/dev/tty)\n' "${BASH_SOURCE[0]}"
+    exit 0
+}
+
+# What fzf has become on ctrl-t: the store's chooser for those sessions, on the
+# terminal, so not through store(), whose stdin is /dev/null. The file is fzf's,
+# written for this alone, and fzf is gone without removing it, so it goes here.
+# The chooser says what it did on the status line, and the picker closes, as
+# prefix G's popup does.
+handle_group() { # <file>
+    read_entries "$1"
+    rm -f -- "$1"
+    ((${#entries[@]} > 0)) && [[ -n "$TS_STORE_COMMAND" ]] || exit 0
+    (eval "$TS_STORE_COMMAND"' groups choose "${entries[@]}"')
+    exit 0
+}
+
+if [[ -n "$tab_way" ]]; then
+    handle_tab "$tab_way" "$tab_line" "$tab_entry"
+fi
+if [[ -n "$group_key_rows" ]]; then
+    handle_group_key "$group_key_rows"
+fi
+if [[ -n "$group_rows" ]]; then
+    handle_group "$group_rows"
 fi
 
 sanity_check
@@ -1288,9 +1398,18 @@ else
     # is no directory. exec ends the line there, so the accept after it never
     # runs. Plain tests and exec, because fzf runs it with $SHELL, which may be
     # fish. A double click is fzf's other accept, and is given the same test.
+    #
+    # With rows selected for a group (ctrl-t, below), Enter still goes to the
+    # row under the cursor, and only there: fzf's accept would hand back every
+    # selected row. clear-multi first makes it the one row it always was.
     load_marks
     load_groups
-    printf -v on_accept 'transform:[ -z {s6} ] || exec %q --revive {s6} {s4}; [ -n {s3} ] && echo accept || echo ignore' "$ts_self"
+    accept=accept
+    grouping=""
+    if groups_file=$(store groups path) && [[ -n "$groups_file" ]]; then
+        grouping=1 accept=clear-multi+accept
+    fi
+    printf -v on_accept 'transform:[ -z {s6} ] || exec %q --revive {s6} {s4}; [ -n {s3} ] && echo %s || echo ignore' "$ts_self" "$accept"
     fzf_rows=(--delimiter "$FS" --with-nth 5,1,2,3 --nth 2,4 --accept-nth 3 --ansi
         --bind "enter:$on_accept" --bind "double-click:$on_accept")
     if has_colour_rules || [[ -n "$marks" ]] || [[ -n "$groups" ]]; then
@@ -1350,7 +1469,26 @@ else
         footer="$footer    ctrl-o  edit marks"
     fi
 
-    fzf_options=(--footer "$footer" --bind "$yank_bind" "${fzf_rows[@]}" "${digit_binds[@]}" "${edit_bind[@]}" "${fzf_preview[@]}")
+    # ctrl-t puts the selected sessions in a group, through the chooser prefix G
+    # opens (handle_group_key). Offered whenever there is a store, as ctrl-o is,
+    # and only then is the list multi-select: without one, Tab does what it
+    # always did here, nothing. Tab selects session rows only (handle_tab).
+    # ctrl-t for tag, since ctrl-g, the obvious one, is fzf's abort; fzf leaves
+    # ctrl-t unbound, and the terminal, the keyboard and tmux let it through, as
+    # they do ctrl-o.
+    #
+    # The live refresh keeps a selection: fzf carries it across a reload-sync by
+    # the same --id-nth that keeps the cursor (below).
+    group_binds=()
+    if [[ -n "$grouping" ]]; then
+        printf -v tab_bind 'tab:transform:%q --tab down {s3} {s6}' "$ts_self"
+        printf -v btab_bind 'btab:transform:%q --tab up {s3} {s6}' "$ts_self"
+        printf -v group_bind 'ctrl-t:transform:%q --group-key {+f}' "$ts_self"
+        group_binds=(--multi --bind "$tab_bind" --bind "$btab_bind" --bind "$group_bind")
+        footer="$footer    ctrl-t  group selected"
+    fi
+
+    fzf_options=(--footer "$footer" --bind "$yank_bind" "${fzf_rows[@]}" "${digit_binds[@]}" "${edit_bind[@]}" "${group_binds[@]}" "${fzf_preview[@]}")
 
     # Live refresh (handle_refresh): fzf's own clock, once a second, so nothing
     # runs beside the picker that could outlive it. fzf ends a refresh still
