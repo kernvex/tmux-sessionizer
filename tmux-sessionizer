@@ -493,8 +493,25 @@ row() { # <paint> <tag> <glyph> <line> <path>
     printf '%s%s%s%s%s%s%s%s%s\n' "$open" "$2" "$FS" "$3" "$FS" "$4" "$close" "$FS" "$5"
 }
 
-# The live sessions, the current one left out, in tmux's order. A subshell,
-# because reading a path rule moves the working directory.
+# The live sessions as "<name>\t<path>", oldest first. tmux lists them by name, so
+# a new one would land among the others and push down every row that sorts after
+# it; by age it lands at the bottom and nothing above it moves. The creation time
+# is in whole seconds, so sessions made in the same second fall back to their id,
+# which tmux hands out in order ($ stripped to sort as a number). Both lead the
+# line because they are never empty: read with a tab IFS collapses empty fields.
+# Bytes, not characters, for the reason the cut below gives.
+#
+# fzf's own sort is left on, on purpose: with an empty query it shows the rows in
+# the order they arrive, and once one is typed it ranks them by match. --no-sort
+# would keep this order under a query too, and bury the best match.
+live_sessions_by_age() {
+    tmux list-sessions -F "#{session_created}"$'\t'"#{session_id}"$'\t'"#{session_name}"$'\t'"#{session_path}" 2>/dev/null |
+        LC_ALL=C sort -t $'\t' -k1,1n -k2.2,2n |
+        LC_ALL=C cut -f 3-
+}
+
+# The live sessions, the current one left out, oldest first. A subshell, because
+# reading a path rule moves the working directory.
 list_session_rows() (
     current="" paint=""
     name_values=() name_colours=() path_values=() path_colours=()
@@ -508,7 +525,7 @@ list_session_rows() (
         colour_of_session "$name" "$path"
         palette "$colour"
         row "$paint" "" "" "[TMUX] $name" "$path"
-    done < <(tmux list-sessions -F "#{session_name}"$'\t'"#{session_path}" 2>/dev/null)
+    done < <(live_sessions_by_age)
 )
 
 # utility function to find directories
