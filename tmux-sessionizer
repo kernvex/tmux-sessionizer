@@ -937,9 +937,34 @@ load_marks() {
 }
 
 # Sets $groups to what the store lists, "<group>\t<name>\t<dir>" a line, by group
-# in the order they were made, then in the order the members joined.
+# in the order they were made, then in the order the members joined; and
+# $group_names_coloured to its groups, "<group>[\t<colour>]" a line.
 load_groups() {
     groups=$(store groups list) || groups=""
+    group_names_coloured=""
+    [[ -n "$groups" ]] && { group_names_coloured=$(store groups names) || group_names_coloured=""; }
+    return 0
+}
+
+# Sets $tint to what draws a group's header in the group's colour, or nothing.
+# A group's colour is one of Claude's (blue, green, pink, cyan: the store
+# refuses the rest, and one written in by hand is no colour here either), the
+# colour its conversations wear on their prompt bars. The header only: the
+# members' lines keep their colour rules' paint. The terminal's own colours, as
+# the palette's; pink is its magenta.
+group_tint() { # <group>
+    local name colour
+    tint=""
+    while IFS=$'\t' read -r name colour; do
+        [[ "$name" == "$1" ]] || continue
+        case "$colour" in
+        blue)  tint=$'\033[34m' ;;
+        green) tint=$'\033[32m' ;;
+        pink)  tint=$'\033[35m' ;;
+        cyan)  tint=$'\033[36m' ;;
+        esac
+        return
+    done <<<"$group_names_coloured"
 }
 
 # Sets $tag to what fills a row's tag slot for the entry <name> <dir>: its
@@ -1057,7 +1082,8 @@ list_session_rows() (
         fi
 
         if [[ -n "$header" ]]; then
-            row "" "" "" "" "" "${BOLD}${header}${PLAIN}"
+            group_tint "$header"
+            row "" "" "" "" "" "${BOLD}${tint}${header}${PLAIN}"
             header=""
         fi
         if ((i < ${#live_names[@]})); then
