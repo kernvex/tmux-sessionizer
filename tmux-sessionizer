@@ -827,18 +827,19 @@ fi
 # The palette: one name, the background it stands for, and a foreground picked to
 # be read on it. Besides the state marks' shades (state_glyph, above, which the
 # preview needs before this is defined), it is the only place a colour is spelled
-# in codes. The eight
-# names follow the terminal's own theme; orange has no such slot, so it is an
-# index into the 256-colour cube. The foregrounds are cube indexes too (16 black,
-# 231 white), because fzf draws the line under the cursor in bold, and terminals
-# commonly turn bold theme-black into grey.
+# in codes. Seven names follow the terminal's own theme; orange has no such slot,
+# so it is an index into the 256-colour cube. There is no black: a line painted
+# black reads as the line under the cursor, so a rule naming it is refused like
+# any unknown name.
+# The foregrounds are cube indexes too (16 black, 231 white), because fzf draws the
+# line under the cursor in bold, and terminals commonly turn bold theme-black into
+# grey.
 #
 # Sets $paint, and $tone to what a state's mark is drawn on (state_glyph): light
 # for a background read with black, dark for one read with white, plain for no
 # paint at all. Fails on a name that is not in it.
 palette() {
     case "$1" in
-    black)   paint=$'\033[40;38;5;231m' tone=dark ;;
     red)     paint=$'\033[41;38;5;231m' tone=dark ;;
     green)   paint=$'\033[42;38;5;16m' tone=light ;;
     yellow)  paint=$'\033[43;38;5;16m' tone=light ;;

@@ -59,8 +59,9 @@ started here from `acme.io` is called `acme_io`. A path is absolute or starts
 with `~`, and a link counts as the directory it leads to. The colour starts after
 the last colon, so a value may contain colons and spaces.
 
-The colours are `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`,
-`white` and `orange`. What each one looks like is decided in one place, the
+The colours are `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` and
+`orange`. There is no `black`: a line painted black passes for the line under the
+cursor. What each one looks like is decided in one place, the
 `palette` function in the script.
 
 As soon as there are rules, the characters your query matches are underlined and
