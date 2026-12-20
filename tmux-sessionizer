@@ -459,8 +459,9 @@ fold_state() { # <state> <count>
 
 # Sets $glyph to a state's mark, and $glyph_width to the columns it takes: ! needs
 # permission, ? question, ● your turn, ◐ working, with the running subagents
-# beside the last two (they run in the background, so your turn with subagents
-# still at work is the common case). Each in its own colour, drawn as foreground
+# beside the last two, a space apart so the digit does not run into the mark
+# (they run in the background, so your turn with subagents still at work is the
+# common case). Each in its own colour, drawn as foreground
 # only, so a colour rule's background runs on under it; <after> is put back once
 # the mark is drawn, the line's own colours, never a reset.
 #
@@ -483,8 +484,8 @@ state_glyph() { # <state> <count> <tone> <after>
     esac
     glyph_width=1
     if [[ "$1" == your-turn || "$1" == working ]] && [[ "$2" =~ ^[1-9][0-9]*$ ]]; then
-        mark+=$2
-        glyph_width=$((1 + ${#2}))
+        mark+=" $2"
+        glyph_width=$((2 + ${#2}))
     fi
     case "$3:$1" in
     light:permission) shade=$'\033[38;5;124m' ;;
