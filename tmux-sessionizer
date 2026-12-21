@@ -1275,7 +1275,12 @@ walk_dirs() {
         # stderr silenced: macOS TCC denies ~/.Trash and friends, and the error would
         # render inside the display-popup. The -d guard above means the only errors
         # reachable here are unreadable subtrees, which the picker cannot act on.
-        [[ -d "$path" ]] && find "$path" -mindepth 1 -maxdepth "${depth:-${TS_MAX_DEPTH:-1}}" -path '*/.git' -prune -o -type d -print 2>/dev/null
+        #
+        # -L: a project symlinked into a search path is a directory to the user, but
+        # to a bare find it is a link, so -type d never printed it and the walk never
+        # went in, at any depth (a search path that was itself a link walked empty).
+        # -maxdepth still bounds it, and find reports a link cycle and moves on.
+        [[ -d "$path" ]] && find -L "$path" -mindepth 1 -maxdepth "${depth:-${TS_MAX_DEPTH:-1}}" -path '*/.git' -prune -o -type d -print 2>/dev/null
     # sort -u covers the loop only, never the session list above: overlapping search
     # paths (~/ at depth 2 and ~/work:2 can both reach the same directory) would
     # otherwise offer it twice in the picker.
