@@ -156,8 +156,12 @@ is empty, each group is a section under a header of its name, after the marks,
 in the order the groups were made, its members in the order they joined; the
 sessions in no group come after. The headers go as soon as anything is typed:
 they hold nothing to search, so no query matches them.
-Every grouped row carries its group's name, dimmed, before the session, and that
-name is searched: typing a group's name lists its members.
+The headers, `Marks` included, are centred in the list, so the sessions run down
+the left edge with nothing in front of them. A member under its group's header
+carries no other sign of its group: the header names it once, and the member is
+found by its own name. A member listed under Marks, which has no header of its
+group above it, carries its group's name, dimmed, before the session, and that
+name is searched.
 
 A member is listed once: under its mark if it has one, and not at all if it is
 the current session. A group with nothing left to list has no header. A member

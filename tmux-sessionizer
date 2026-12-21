@@ -1000,6 +1000,8 @@ colour_of_session() {
 # An INERT row is one with an empty line: the Marks header, an empty number, the
 # current session's mark, a group's header. It is all place, so a query never
 # matches it and it is gone the moment one is typed, and Enter on it does nothing.
+# A header's place is centred in the list (centred, below), so that the eye
+# finds the sessions down the left edge and the headers out of their way.
 FS=$'\037'
 DIM=$'\033[2m' BOLD=$'\033[1m' PLAIN=$'\033[m'
 
@@ -1007,6 +1009,27 @@ row() { # <paint> <tag> <glyph> <line> <path> [place] [entry]
     local open="" close=""
     [[ -n "$1" ]] && open="$1"$'\033[K' close=$'\033[m'
     printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' "$open" "$2" "$FS" "$3" "$FS" "$4" "$close" "$FS" "$5" "$FS" "${6:-}" "$FS" "${7:-}" "$FS"
+}
+
+# Sets $pad to the spaces that centre <text> in the list, or to nothing when the
+# list's width is not known (no terminal) or the text fills it.
+#
+# The width is fzf's own while it runs ($FZF_COLUMNS, which it hands every
+# command it starts, the live refresh's included), and before it starts the
+# terminal's, less the border FZF_DEFAULT_OPTS may draw ($picker_columns, set
+# as the picker opens). From that, what the list gets to draw a row in: the
+# preview takes 45% of it when that is 40 columns or more (the picker's
+# --preview-window), and fzf keeps 3 for its gutter and scrollbar. Measured
+# against fzf 0.74; a column out only puts a header a column off the middle.
+centred() { # <text>
+    local columns="${FZF_COLUMNS:-${picker_columns:-}}" preview n
+    pad=""
+    [[ "$columns" =~ ^[0-9]+$ ]] || return 0
+    preview=$((columns * 45 / 100))
+    ((preview >= 40)) && columns=$((columns - preview))
+    n=$(((columns - 3 - ${#1}) / 2))
+    ((n > 0)) && printf -v pad '%*s' "$n" ""
+    return 0
 }
 
 # The live sessions as "<name>\t<path>", oldest first. tmux lists them by name, so
@@ -1125,10 +1148,15 @@ group_tag() { # <name> <dir> <dim|plain>
 # and Enter reopens it (revive). One whose directory is gone says so, and Enter
 # refuses it there, leaving the mark for its owner to drop.
 #
-# Then the groups, each under a header of its name, in the order they were made,
-# members in the order they joined. Every row of a grouped session carries the
-# group's name as its tag, under Marks too, so that typing a group's name lists
-# all of it; the headers, being inert, are gone once anything is typed. A
+# Then the groups, each under a header of its name, centred, in the order they
+# were made, members in the order they joined. The header names the group for
+# every row under it, so a member there carries no tag: the name repeated down
+# the left edge hid the sessions themselves. Under Marks no header of its group
+# is above it, so there a member keeps its group's name as its tag. It follows
+# that typing a group's name finds its marked members only; a member is found
+# by its own name. (Showing the tag only while a query is typed was tried: fzf
+# drops a Tab selection the query does not match whenever the shown fields
+# change, and ctrl-t groups what Tab selected across several queries.) A
 # member is listed once, under its mark if it has one, and not at all if it is
 # the current session; a group with nothing left to list has no header. A member
 # whose session is gone is listed as a gone mark is, and Enter reopens it.
@@ -1157,7 +1185,8 @@ list_session_rows() (
     done < <(live_sessions_by_age)
 
     if [[ -n "$marks" ]]; then
-        row "" "" "" "" "" "${BOLD}Marks${PLAIN}"
+        centred Marks
+        row "" "" "" "" "" "${pad}${BOLD}Marks${PLAIN}"
         next=1
         while IFS=$'\t' read -r n name dir; do
             for ((; next < n; next++)); do
@@ -1211,19 +1240,19 @@ list_session_rows() (
 
         if [[ -n "$header" ]]; then
             group_tint "$header"
-            row "" "" "" "" "" "${BOLD}${tint}${header}${PLAIN}"
+            centred "$header"
+            row "" "" "" "" "" "${pad}${BOLD}${tint}${header}${PLAIN}"
             header=""
         fi
         if ((i < ${#live_names[@]})); then
             colour_of_session "$name" "$dir"
             palette "$colour"
             session_glyph "$name"
-            tag="${DIM}${group}"$'\033[22m '
-            row "$paint" "$tag" "$glyph" "[TMUX] $name" "${live_paths[i]}"
+            row "$paint" "" "$glyph" "[TMUX] $name" "${live_paths[i]}"
         else
             line="$name"
             [[ -d "$dir" ]] || line="$name (missing)"
-            row "$DIM" "$group " "" "$line" "$dir" "" "$name"
+            row "$DIM" "" "" "$line" "$dir" "" "$name"
         fi
     done
 
@@ -1561,6 +1590,16 @@ else
         fzf_options+=(--id-nth 3,4,5 --bind "$refresh_bind" --bind 'load:untrack-current')
     else
         live_dir=""
+    fi
+
+    # The list's width before fzf has one (centred): the terminal's, less the
+    # two columns a side that a border in FZF_DEFAULT_OPTS takes. Once fzf runs,
+    # the live refresh has its own, and a guess that was out is put right at the
+    # first tick.
+    picker_columns=""
+    if read -r _ picker_columns < <(stty size </dev/tty 2>/dev/null) &&
+        [[ " $FZF_DEFAULT_OPTS " =~ [[:space:]]--border([[:space:]]|=) && ! " $FZF_DEFAULT_OPTS " =~ --border=none|--no-border ]]; then
+        picker_columns=$((picker_columns - 4))
     fi
 
     # The cursor starts on the first row Enter acts on, not on a header or an
