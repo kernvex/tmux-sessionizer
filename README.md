@@ -105,7 +105,7 @@ Beside the list, the picker describes the candidate under the cursor:
 
 - a live session: its windows by index and name, the keys `prefix+<index>` will
   take you to; under a window that is split, each of its panes and what runs in it
-  (a pane running Claude Code, whose binary is named after its version, reads
+  (a pane running Claude Code, whose binary may be named after its version, reads
   `claude`);
 - a directory in a git repo, its top or any folder inside it: the repo's branch
   and `git status --short`, of that folder's changes only;

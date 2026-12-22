@@ -423,12 +423,12 @@ handle_yank() {
 # @claude_state is permission, question, your-turn or working, and
 # @claude_subagents the number of subagents still running. A stamp outlives a
 # Claude that was killed, so it counts only while the pane's foreground command
-# is Claude's, which is a version number: the test tmux.conf's window pills
-# make. A bare `claude` (a shell wrapper's name) is not taken for it.
+# is Claude's, which is a version number (up to 2.1.353) or `claude` (from
+# 2.1.354): the test tmux.conf's window pills make.
 #
 # The tmux format for one pane's state and subagent count, guard included.
-STATE_FORMAT='#{?#{m:[0-9]*,#{pane_current_command}},#{@claude_state},}'
-COUNT_FORMAT='#{?#{m:[0-9]*,#{pane_current_command}},#{@claude_subagents},}'
+STATE_FORMAT='#{?#{||:#{m:[0-9]*,#{pane_current_command}},#{==:#{pane_current_command},claude}},#{@claude_state},}'
+COUNT_FORMAT='#{?#{||:#{m:[0-9]*,#{pane_current_command}},#{==:#{pane_current_command},claude}},#{@claude_subagents},}'
 
 # A window shows its most urgent pane's state, and a session its most urgent
 # window's: needs permission, then question, then your turn, then working. The
@@ -510,9 +510,9 @@ preview_print() { # <slot> <text>
     printf '%s%s\n' "$1" "$2"
 }
 
-# What a pane runs, as a person would name it. Claude Code's native binary is
-# installed under its version number, so a command that starts with a digit is
-# Claude: the same test tmux.conf's window pills make.
+# What a pane runs, as a person would name it. Claude Code's native binary was
+# installed under its version number up to 2.1.353, so a command that starts with
+# a digit is Claude; from 2.1.354 it is named `claude` and needs no translation.
 preview_command() {
     case "$1" in
     [0-9]*) printf 'claude' ;;
